@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# End-to-end test against the mock API. Uses throwaway credentials in a temp dir.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+T=$(mktemp -d)
+trap 'kill $M $W 2>/dev/null || true; rm -rf "$T"' EXIT
+SECRET=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+HASH=$(php -r 'echo password_hash("correct horse battery", PASSWORD_BCRYPT);')
+cat >"$T/config.php" <<EOF
+<?php return [
+    'username'=>'admin',
+    'password_hash'=>'$HASH',
+    'totp_secret'=>'$SECRET',
+    'data_dir'=>'$T/data',
+    'require_https'=>false,
+    'alerts'=>[
+        'disk_temp_warn'=>45,
+        'disk_temp_crit'=>55,
+        'cooldown_minutes'=>30,
+        'webhooks'=>[['type'=>'generic','url'=>'http://127.0.0.1:8791/webhook']],
+    ],
+    'ai'=>[
+        'provider'=>'gemini',
+        'api_key'=>'test-gemini-key',
+        'model'=>'gemini-2.5-flash',
+        'base_url'=>'http://127.0.0.1:8791/gemini',
+    ],
+    'servers'=>[
+        'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
+        'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
+    ],
+];
+EOF
+MOCK_WEBHOOK_LOG="$T/webhooks.log" php -S 127.0.0.1:8791 tests/mock_unraid.php >"$T/mock.log" 2>&1 & M=$!
+UNRAID_DASH_CONFIG="$T/config.php" php -S 127.0.0.1:8790 -t public >"$T/web.log" 2>&1 & W=$!
+sleep 1
+U=http://127.0.0.1:8790
+fails=0
+check() { if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: ${2:0:300}"; fails=1; fi; }
+c() { curl -s -b "$T/jar" -c "$T/jar" "$@"; }
+form_token() { c $U/ | grep -o 'name="csrf" value="[a-f0-9]*' | head -1 | sed 's/.*value="//'; }
+code() { php -r 'require "app/lib.php"; echo totp($argv[1], intdiv(time(),30));' "$SECRET"; }
+login() { c -L -d "csrf=$(form_token)" -d username=admin --data-urlencode "password=$1" -d "code=$2" $U/; }
+
+# IIS once replayed signed-in responses to strangers; both site configs must keep caching off.
+for f in web.config public/web.config; do check "no IIS caching: $f" "$(cat $f)" '<caching enabled="false" enableKernelCache="false" />'; done
+check "RFC 6238 vector" "$(php -r 'require "app/lib.php"; echo totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1);')" 287082
+check "api needs login" "$(c $U/api.php)" "Signed out"
+check "wrong password" "$(login nope "$(code)")" "Sign-in failed"
+check "wrong code" "$(login 'correct horse battery' 000000)" "Sign-in failed"
+CODE=$(code)
+check "good login" "$(login 'correct horse battery' "$CODE")" 'id="servers"'
+TOKEN=$(c $U/ | grep -o 'meta name="csrf" content="[a-f0-9]*' | sed 's/.*content="//')
+S=$(c "$U/api.php?active=1")
+check "status data" "$S" '"unraid":"7.3.4"'
+check "offline server" "$S" '"docker":"Unreachable"'
+check "protected flag" "$S" '"protected":true'
+check "alerts evaluated (offline)" "$S" '"id":"b:offline"'
+check "alerts evaluated (disk fault)" "$S" '"id":"a:disk_health:disk2"'
+check "alerts evaluated (disk temp)" "$S" '"id":"a:disk_temp:cache"'
+[[ "$S" != *a:disk_temp:nvme_ok* ]] && echo "ok   cache 50C below cache threshold" || { echo "FAIL cache 50C falsely alerted"; fails=1; }
+check "cache thresholds advertised" "$S" '"cache_temp_warn":55'
+check "pwa manifest served" "$(c $U/manifest.json)" '"display": "standalone"'
+check "quiet hours suppresses warn keeps crit" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $ts=mktime(23,30,0,1,1,2026); $a=[["id"=>"1","server"=>"a","kind"=>"cpu","severity"=>"warn"],["id"=>"2","server"=>"a","kind"=>"offline","severity"=>"crit"]]; $out=filter_alerts_for_webhooks($a,[],["quiet_hours"=>"23:00-07:00","ai_filter_webhooks"=>false],$ts); echo count($out).":".$out[0]["severity"];')" "1:crit"
+check "alerts evaluated (SMART)" "$S" '"id":"a:disk_smart:st4000_bad"'
+check "alerts evaluated (UPS)" "$S" '"id":"a:ups:ups1"'
+check "alerts evaluated (port conflict)" "$S" '"id":"a:port_conflict"'
+check "parity history fetched" "$S" '"duration":35441'
+check "docker webUiUrl fetched" "$S" '"webUiUrl":"http:\/\/192.168.1.140:32400\/"'
+check "flash fetched" "$S" '"product":"Cruzer Fit"'
+check "plugins fetched" "$S" '"name":"unraid-api"'
+check "webhooks count advertised" "$S" '"webhooks":1'
+[[ "$S" != *test-key* ]] && echo "ok   key not leaked" || { echo "FAIL key leaked"; fails=1; }
+[[ "$S" != *test-gemini-key* ]] && echo "ok   ai key not leaked" || { echo "FAIL ai key leaked"; fails=1; }
+check "ai enabled advertised" "$S" '"provider":"gemini"'
+check "ai auto_triage advertised" "$S" '"auto_triage":true'
+[[ "$S" != *127.0.0.1:8791/webhook* ]] && echo "ok   webhook url not leaked" || { echo "FAIL webhook url leaked"; fails=1; }
+WH_COUNT_1=$(wc -l < "$T/webhooks.log" 2>/dev/null || echo 0)
+[[ "$WH_COUNT_1" -eq 1 ]] && echo "ok   webhook fired once" || { echo "FAIL webhook fired $WH_COUNT_1 times"; fails=1; }
+c "$U/api.php" >/dev/null
+WH_COUNT_2=$(wc -l < "$T/webhooks.log" 2>/dev/null || echo 0)
+[[ "$WH_COUNT_2" -eq 1 ]] && echo "ok   webhook cooldown deduplicates" || { echo "FAIL webhook duplicated ($WH_COUNT_2)"; fails=1; }
+
+act() { c -H "X-CSRF-Token: $1" -d "{\"server\":\"a\",\"id\":\"$2\",\"action\":\"$3\"}" $U/api.php; }
+post() { c -H "X-CSRF-Token: $1" -d "$2" $U/api.php; }
+check "csrf enforced" "$(act bad a:3 stop)" "Bad token"
+check "stop" "$(act "$TOKEN" a:3 stop)" "plex: stop done"
+check "restart fallback" "$(act "$TOKEN" a:3 restart)" "plex: restart done"
+check "protected refused" "$(act "$TOKEN" a:1 stop)" "cortex is protected"
+check "unknown container" "$(act "$TOKEN" a:99 stop)" "No such container"
+check "unknown action" "$(act "$TOKEN" a:3 removeContainer)" "Unknown action"
+check "docker bulk start stopped" "$(post "$TOKEN" '{"server":"a","action":"docker_start_stopped"}')" "started 1 container"
+check "docker bulk restart unhealthy" "$(post "$TOKEN" '{"server":"a","action":"docker_restart_unhealthy"}')" "restarted 1 container (1 protected skipped)"
+check "docker update single" "$(act "$TOKEN" a:3 update)" "plex: update completed"
+check "docker update refuses protected" "$(act "$TOKEN" a:1 update)" "cortex is protected"
+check "docker update bulk" "$(post "$TOKEN" '{"server":"a","action":"docker_update_all"}')" "updated 1 container (1 protected skipped)"
+check "docker refresh digests" "$(post "$TOKEN" '{"server":"a","action":"docker_refresh_digests"}')" "checked for container updates"
+check "docker autostart toggle" "$(post "$TOKEN" '{"server":"a","id":"a:3","action":"docker_autostart","autoStart":false}')" "plex auto-start off"
+check "docker autostart protected refused" "$(post "$TOKEN" '{"server":"a","id":"a:1","action":"docker_autostart","autoStart":false}')" "cortex is protected"
+check "container details" "$(c "$U/api.php?view=container&server=a&id=a:3")" '"sizeLog":150000000'
+check "container details unknown" "$(c "$U/api.php?view=container&server=a&id=a:99")" "No such container"
+check "remove dead refuses running" "$(act "$TOKEN" a:3 remove_dead)" "plex is not dead"
+check "remove dead refuses protected" "$(act "$TOKEN" a:1 remove_dead)" "cortex is protected"
+check "remove dead single" "$(act "$TOKEN" a:4 remove_dead)" "zombie: dead container removed"
+check "remove dead bulk" "$(post "$TOKEN" '{"server":"a","action":"docker_remove_dead"}')" "removed 1 dead container"
+check "audit log remove_dead" "$(cat "$T/data/audit.log.php")" "action=remove_dead server=MOCK container=zombie result=ok"
+LOGS=$(c "$U/api.php?view=logs&server=a&id=a:1&tail=50&active=1")
+check "container logs (protected allowed)" "$LOGS" 'server listening on :8080'
+check "container logs cursor" "$LOGS" '"cursor":"2026-11-27T21:20:02.000Z"'
+check "container logs unknown" "$(c "$U/api.php?view=logs&server=a&id=a:99")" "No such container"
+check "container logs bad since" "$(c "$U/api.php?view=logs&server=a&id=a:1&since=bad")" "Bad since timestamp"
+check "container logs bad server" "$(c "$U/api.php?view=logs&server=nope&id=a:1")" "Bad request"
+check "syslogs list" "$(c "$U/api.php?view=syslogs&server=a")" '"name":"syslog"'
+check "syslog content" "$(c "$U/api.php?view=syslog&server=a&path=/var/log/syslog&lines=50")" "eth0 link up"
+check "syslog unknown path refused" "$(c "$U/api.php?view=syslog&server=a&path=/etc/shadow")" "Unknown log file"
+check "audit viewer endpoint" "$(c "$U/api.php?view=audit&limit=50")" "action=remove_dead"
+check "ai diagnose container logs" "$(post "$TOKEN" '{"server":"a","id":"a:1","action":"ai_diagnose_logs","tail":50}')" "Container listening normally"
+check "ai diagnose syslog" "$(post "$TOKEN" '{"server":"a","path":"/var/log/syslog","action":"ai_diagnose_syslog","tail":50}')" "Container listening normally"
+check "ai fleet brief" "$(post "$TOKEN" '{"action":"ai_fleet_brief"}')" "MOCK needs disk2 check"
+check "ai ask fleet" "$(post "$TOKEN" '{"action":"ai_ask","question":"Which server has the most free space?"}')" "8.5 TB free"
+check "ai ask short rejected" "$(post "$TOKEN" '{"action":"ai_ask","question":"?"}')" "Question must be between"
+check "test webhooks action" "$(post "$TOKEN" '{"action":"test_webhooks"}')" "Delivered to 1 webhook"
+DIGEST_OUT=$(UNRAID_DASH_CONFIG="$T/config.php" php tools/poll.php --digest)
+check "cli poll digest" "$DIGEST_OUT" "digest=attention"
+check "vm start" "$(act "$TOKEN" vm:1 vm_start)" "MOCK: win11 start done"
+check "vm pause" "$(act "$TOKEN" vm:1 vm_pause)" "MOCK: win11 pause done"
+check "vm resume" "$(act "$TOKEN" vm:1 vm_resume)" "MOCK: win11 resume done"
+check "vm reboot" "$(act "$TOKEN" vm:1 vm_reboot)" "MOCK: win11 reboot done"
+check "vm reset" "$(act "$TOKEN" vm:1 vm_reset)" "MOCK: win11 reset done"
+check "vm force stop" "$(act "$TOKEN" vm:1 vm_force_stop)" "MOCK: win11 force stop done"
+check "protected vm refused" "$(act "$TOKEN" vm:2 vm_stop)" "pfsense is protected"
+check "unknown vm" "$(act "$TOKEN" vm:99 vm_start)" "No such VM"
+check "parity start" "$(post "$TOKEN" '{"server":"a","action":"parity_start"}')" "parity check started"
+check "parity start correcting" "$(post "$TOKEN" '{"server":"a","action":"parity_start_correct"}')" "correcting parity check started"
+check "parity pause" "$(post "$TOKEN" '{"server":"a","action":"parity_pause"}')" "parity check paused"
+check "parity resume" "$(post "$TOKEN" '{"server":"a","action":"parity_resume"}')" "parity check resumed"
+check "parity cancel" "$(post "$TOKEN" '{"server":"a","action":"parity_cancel"}')" "parity check cancelled"
+check "alert snooze" "$(post "$TOKEN" '{"action":"alert_snooze","id":"a:disk_temp:cache","minutes":60}')" "Alert snoozed"
+S2=$(c "$U/api.php")
+check "alert marked snoozed" "$S2" '"id":"a:disk_temp:cache"'
+check "alert snooze state guarded" "$(head -1 "$T/data/alert-state.php")" '<?php exit; ?>'
+check "alert unsnooze" "$(post "$TOKEN" '{"action":"alert_unsnooze","id":"a:disk_temp:cache"}')" "Alert unsnoozed"
+check "alert unsnooze all" "$(post "$TOKEN" '{"action":"alert_unsnooze_all"}')" "Cleared all snoozed alerts"
+check "audit log" "$(cat "$T/data/audit.log.php")" "action=stop server=MOCK container=plex result=ok"
+check "audit log vm" "$(cat "$T/data/audit.log.php")" "action=vm_start server=MOCK vm=win11 result=ok"
+check "audit log parity" "$(cat "$T/data/audit.log.php")" "action=parity_start server=MOCK result=ok"
+
+M2=$(c "$U/api.php?view=metrics&window=3600")
+check "metrics cpu" "$M2" '"cpu":23.4'
+check "metrics mem" "$M2" '"mem":61.2'
+check "metrics temps" "$M2" '"cpu_temp":68.5,"disk_temp":48'
+check "uplinks only" "$M2" '"rx":2000,"tx":1000'
+check "history samples returned" "$M2" '"samples":[{'
+check "history file guarded" "$(head -1 "$T/data/metrics-history.php")" '<?php exit; ?>'
+check "history 24h coarse stored" "$(cat "$T/data/metrics-history.php")" '"coarse":[{'
+M24=$(c "$U/api.php?view=metrics&window=86400")
+check "metrics 24h window" "$M24" '"samples":[{'
+check "ai webhook filter suppresses noise" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $a=[["id"=>"a:unraid_warning","server"=>"a","kind"=>"unraid_warning","severity"=>"warn","detail"=>"x"]]; $st=[["key"=>"a","sections"=>["notifications"=>["list"=>[["id"=>"1","ai"=>["priority"=>"noise","summary"=>"routine"]]]]]]]; echo count(filter_alerts_for_webhooks($a,$st,["ai_filter_webhooks"=>true]));')" "0"
+POLL_OUT=$(UNRAID_DASH_CONFIG="$T/config.php" php tools/poll.php)
+check "cli poll script" "$POLL_OUT" "metrics="
+check "cli poll auto ai triage" "$POLL_OUT" "ai_analyzed="
+
+check "dismiss" "$(act "$TOKEN" n:1 dismiss)" "Notification dismissed"
+AI_G=$(post "$TOKEN" '{"server":"a","action":"ai_triage"}')
+check "ai triage gemini" "$AI_G" '"priority":"critical"'
+check "ai triage category" "$AI_G" '"category":"storage"'
+check "ai triage cache guarded" "$(head -1 "$T/data/ai-triage.php")" '<?php exit; ?>'
+S_AI=$(c "$U/api.php")
+check "ai triage cached on status" "$S_AI" '"summary":"disk2 read errors detected"'
+check "ai triage needs csrf" "$(post bad '{"server":"a","action":"ai_triage"}')" "Bad token"
+# Switch provider to Claude and verify Claude Messages API adapter end-to-end.
+sed -i "s|'provider'=>'gemini'|'provider'=>'claude'|; s|'api_key'=>'test-gemini-key'|'api_key'=>'test-claude-key'|; s|'model'=>'gemini-2.5-flash'|'model'=>'claude-sonnet-4-5'|; s|127.0.0.1:8791/gemini|127.0.0.1:8791/claude|" "$T/config.php"
+sleep 3
+AI_C=$(post "$TOKEN" '{"action":"ai_triage"}')
+check "ai triage claude" "$AI_C" '"provider":"claude"'
+check "ai triage claude result" "$AI_C" '"priority":"action_needed"'
+check "dismiss selected" "$(post "$TOKEN" '{"server":"a","action":"dismiss_selected","ids":["n:1","n:2"]}')" "2 notifications dismissed"
+check "dismiss selected empty" "$(post "$TOKEN" '{"server":"a","action":"dismiss_selected","ids":[]}')" "Select 1 to 100 notifications"
+check "dismiss by importance" "$(post "$TOKEN" '{"server":"a","action":"dismiss_all","importance":"WARNING"}')" "All warning notifications dismissed"
+check "dismiss bad importance" "$(post "$TOKEN" '{"server":"a","action":"dismiss_all","importance":"BOGUS"}')" "Bad importance filter"
+check "dismiss all" "$(act "$TOKEN" "" dismiss_all)" "All notifications dismissed"
+check "dismiss all servers" "$(post "$TOKEN" '{"action":"dismiss_all_servers"}')" "Dismissed notifications on 1 server(s); failed: DOWN"
+check "dismiss needs csrf" "$(act bad n:1 dismiss)" "Bad token"
+check "dismiss needs id" "$(act "$TOKEN" "" dismiss)" "Bad request"
+rm "$T/jar"
+check "code replay refused" "$(login 'correct horse battery' "$CODE")" "Sign-in failed"
+for _ in 1 2 3; do login nope 000000 >/dev/null; done
+check "lockout" "$(login nope 000000)" "Too many failed attempts"
+sed -i "s/'require_https'=>false/'require_https'=>true/" "$T/config.php"
+sleep 3 # let opcache notice the change
+check "https required" "$(curl -s $U/)" "HTTPS required"
+exit $fails

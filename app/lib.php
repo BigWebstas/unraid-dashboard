@@ -1,0 +1,335 @@
+<?php
+declare(strict_types=1);
+
+function config(): array
+{
+    static $c = null;
+    if ($c === null) {
+        $file = getenv('UNRAID_DASH_CONFIG') ?: __DIR__ . '/config.php';
+        if (!is_file($file)) {
+            fail(500, 'Not configured');
+        }
+        $c = require $file;
+    }
+    return $c;
+}
+
+function fail(int $status, string $message): never
+{
+    http_response_code($status);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => $message]);
+    exit;
+}
+
+function is_https(): bool
+{
+    return !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off';
+}
+
+/** Security headers, HTTPS enforcement and a hardened session. Call first in every entry point. */
+function boot(): void
+{
+    ini_set('display_errors', '0');
+    $c = config();
+    $secure = $c['require_https'] ?? true;
+    if ($secure && !is_https()) {
+        fail(403, 'HTTPS required');
+    }
+    header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    header('Referrer-Policy: no-referrer');
+    header('Cache-Control: no-store');
+    header('X-Robots-Tag: noindex, nofollow');
+    if ($secure) {
+        header('Strict-Transport-Security: max-age=31536000');
+    }
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    session_name($secure ? '__Host-unraid' : 'unraid');
+    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => $secure, 'httponly' => true, 'samesite' => 'Strict']);
+    // PHP's shared temp folder is often not writable by a site's own app pool.
+    $sessions = data_path('sessions');
+    if (!is_dir($sessions) && !@mkdir($sessions, 0700)) {
+        fail(500, 'Data directory is not writable');
+    }
+    session_save_path($sessions);
+    ini_set('session.gc_probability', '1');
+    ini_set('session.gc_divisor', '100');
+    ini_set('session.gc_maxlifetime', (string) (($c['max_hours'] ?? 8) * 3600));
+    if (!session_start()) {
+        fail(500, 'Could not start a session');
+    }
+}
+
+function logged_in(): bool
+{
+    if (empty($_SESSION['user'])) {
+        return false;
+    }
+    $c = config();
+    $now = time();
+    // A changed password or TOTP secret ends existing sessions.
+    $expired = $now - $_SESSION['seen'] > ($c['idle_minutes'] ?? 30) * 60
+        || $now - $_SESSION['since'] > ($c['max_hours'] ?? 8) * 3600
+        || !hash_equals($_SESSION['stamp'], credential_stamp());
+    if ($expired) {
+        $_SESSION = [];
+        return false;
+    }
+    return true;
+}
+
+function credential_stamp(): string
+{
+    return hash('sha256', config()['password_hash'] . '|' . config()['totp_secret']);
+}
+
+function csrf_token(): string
+{
+    return $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+}
+
+function csrf_ok(?string $token): bool
+{
+    return !empty($_SESSION['csrf']) && is_string($token) && hash_equals($_SESSION['csrf'], $token);
+}
+
+function data_path(string $name): string
+{
+    $dir = config()['data_dir'];
+    if (!is_dir($dir) && !@mkdir($dir, 0700, true)) {
+        fail(500, 'Data directory is not writable');
+    }
+    return $dir . '/' . $name;
+}
+
+/** Read-modify-write a guarded JSON file in app/data under an exclusive lock. Fails closed if unwritable. */
+function with_data_file(string $name, array $default, callable $fn): mixed
+{
+    // The .php suffix plus exit guard keeps the file unreadable even if it is ever served.
+    $guard = "<?php exit; ?>\n";
+    $h = @fopen(data_path($name), 'c+');
+    if (!$h || !flock($h, LOCK_EX)) {
+        fail(500, 'Data directory is not writable');
+    }
+    $raw = (string) stream_get_contents($h);
+    $state = str_starts_with($raw, $guard) ? (json_decode(substr($raw, strlen($guard)), true) ?: $default) : $default;
+    $result = $fn($state);
+    ftruncate($h, 0);
+    rewind($h);
+    $ok = fwrite($h, $guard . json_encode($state));
+    fclose($h);
+    if ($ok === false) {
+        fail(500, 'Data directory is not writable');
+    }
+    return $result;
+}
+
+/** Read a guarded JSON file in app/data without writing. */
+function read_data_file(string $name, array $default = []): array
+{
+    $guard = "<?php exit; ?>\n";
+    $path = data_path($name);
+    if (!is_file($path)) {
+        return $default;
+    }
+    $h = @fopen($path, 'r');
+    if (!$h || !flock($h, LOCK_SH)) {
+        return $default;
+    }
+    $raw = (string) stream_get_contents($h);
+    fclose($h);
+    if (!str_starts_with($raw, $guard)) {
+        return $default;
+    }
+    $data = json_decode(substr($raw, strlen($guard)), true);
+    return is_array($data) ? $data : $default;
+}
+
+/** Read-modify-write the auth state under an exclusive lock. Fails closed if it cannot be written. */
+function with_state(callable $fn): mixed
+{
+    return with_data_file('auth-state.php', ['fails' => [], 'counter' => 0], $fn);
+}
+
+function alert_config(): array
+{
+    $defaults = [
+        'cpu_warn'           => 85,
+        'cpu_crit'           => 95,
+        'mem_warn'           => 85,
+        'mem_crit'           => 95,
+        'disk_temp_warn'     => 45,
+        'disk_temp_crit'     => 55,
+        'cache_temp_warn'    => 55,
+        'cache_temp_crit'    => 65,
+        'array_warn'         => 85,
+        'array_crit'         => 95,
+        'cooldown_minutes'   => 30,
+        'quiet_hours'        => '', // e.g. '23:00-07:00' suppresses warn webhooks overnight (crit still fires)
+        'ai_filter_webhooks' => true,
+        'webhooks'           => [],
+    ];
+    $user = config()['alerts'] ?? [];
+    return array_merge($defaults, is_array($user) ? $user : []);
+}
+
+function curl_apply_tls(CurlHandle $h, bool $verify = true): void
+{
+    if (!$verify) {
+        curl_setopt($h, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($h, CURLOPT_SSL_VERIFYHOST, 0);
+        return;
+    }
+    curl_setopt($h, CURLOPT_SSL_VERIFYPEER, true);
+    curl_setopt($h, CURLOPT_SSL_VERIFYHOST, 2);
+    $ca = trim((string) (config()['ca_bundle'] ?? ''));
+    if ($ca !== '' && is_file($ca)) {
+        curl_setopt($h, CURLOPT_CAINFO, $ca);
+        return;
+    }
+    $localCa = __DIR__ . '/ca-bundle.crt';
+    if (is_file($localCa)) {
+        curl_setopt($h, CURLOPT_CAINFO, $localCa);
+        return;
+    }
+    // Windows IIS PHP often ships without curl.cainfo configured; use Windows' CA store if available.
+    if (PHP_OS_FAMILY === 'Windows' && !ini_get('curl.cainfo') && !ini_get('openssl.cafile') && defined('CURLSSLOPT_NATIVE_CA')) {
+        curl_setopt($h, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+    }
+}
+
+function ai_config(): array
+{
+    $user = config()['ai'] ?? [];
+    $user = is_array($user) ? $user : [];
+    $provider = strtolower(trim((string) ($user['provider'] ?? '')));
+    $apiKey = trim((string) ($user['api_key'] ?? ''));
+    $defaultModel = match ($provider) {
+        'gemini' => 'gemini-2.5-flash',
+        'claude' => 'claude-sonnet-4-5',
+        default  => '',
+    };
+    $model = trim((string) ($user['model'] ?? '')) ?: $defaultModel;
+    $baseUrl = rtrim(trim((string) ($user['base_url'] ?? '')), '/');
+    $enabled = in_array($provider, ['gemini', 'claude'], true) && $apiKey !== '' && $model !== '';
+    return [
+        'provider'    => $provider,
+        'api_key'     => $apiKey,
+        'model'       => $model,
+        'base_url'    => $baseUrl,
+        'enabled'     => $enabled,
+        'auto_triage' => $enabled && (bool) ($user['auto_triage'] ?? true),
+    ];
+}
+
+function audit(string $event): void
+{
+    $line = gmdate('c') . ' ' . ($_SERVER['REMOTE_ADDR'] ?? '-') . ' ' . str_replace(["\r", "\n"], ' ', $event) . "\n";
+    $file = data_path('audit.log.php');
+    if (!is_file($file)) {
+        @file_put_contents($file, "<?php exit; ?>\n", LOCK_EX);
+    }
+    @file_put_contents($file, $line, FILE_APPEND | LOCK_EX);
+}
+
+/** Return the most recent audit log entries, newest first. */
+function read_audit_log(int $limit = 200): array
+{
+    $limit = max(10, min(500, $limit));
+    $file = data_path('audit.log.php');
+    if (!is_file($file)) {
+        return [];
+    }
+    $lines = @file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if (!is_array($lines)) {
+        return [];
+    }
+    $entries = [];
+    foreach (array_reverse($lines) as $line) {
+        if (str_starts_with($line, '<?php')) {
+            continue;
+        }
+        $parts = explode(' ', $line, 3);
+        $entries[] = [
+            'time'  => $parts[0] ?? '',
+            'ip'    => $parts[1] ?? '-',
+            'event' => $parts[2] ?? $line,
+        ];
+        if (count($entries) >= $limit) {
+            break;
+        }
+    }
+    return $entries;
+}
+
+function base32_decode_str(string $s): string
+{
+    $bits = '';
+    foreach (str_split(rtrim(strtoupper(str_replace(' ', '', $s)), '=')) as $ch) {
+        $v = strpos('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', $ch);
+        if ($v === false) {
+            return '';
+        }
+        $bits .= str_pad(decbin($v), 5, '0', STR_PAD_LEFT);
+    }
+    $out = '';
+    foreach (str_split($bits, 8) as $byte) {
+        if (strlen($byte) === 8) {
+            $out .= chr(bindec($byte));
+        }
+    }
+    return $out;
+}
+
+/** RFC 6238 code for one 30-second counter. */
+function totp(string $secret, int $counter): string
+{
+    $h = hash_hmac('sha1', pack('J', $counter), base32_decode_str($secret), true);
+    $o = ord($h[19]) & 0x0f;
+    $n = unpack('N', substr($h, $o, 4))[1] & 0x7fffffff;
+    return str_pad((string) ($n % 1000000), 6, '0', STR_PAD_LEFT);
+}
+
+/** Returns null on success, otherwise the message to show. */
+function attempt_login(string $user, string $password, string $code): ?string
+{
+    $c = config();
+    if (empty($c['password_hash']) || strlen(base32_decode_str($c['totp_secret'] ?? '')) < 16) {
+        return 'Login is not set up. Run tools/setup-login.php.';
+    }
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '-';
+    $result = with_state(function (array &$s) use ($c, $user, $password, $code, $ip) {
+        $now = time();
+        $s['fails'] = array_values(array_filter($s['fails'], fn($f) => $now - $f[0] < 900));
+        $mine = count(array_filter($s['fails'], fn($f) => $f[1] === $ip));
+        if ($mine >= 5 || count($s['fails']) >= 30) {
+            return 'locked';
+        }
+        $passOk = password_verify($password, $c['password_hash']);
+        $userOk = hash_equals($c['username'], $user);
+        $matched = 0;
+        $step = intdiv($now, 30);
+        foreach ([$step - 1, $step, $step + 1] as $n) {
+            if ($n > $s['counter'] && hash_equals(totp($c['totp_secret'], $n), $code)) {
+                $matched = $n;
+            }
+        }
+        if ($passOk && $userOk && $matched) {
+            $s['counter'] = $matched; // a code works once
+            return 'ok';
+        }
+        $s['fails'][] = [$now, $ip];
+        return 'bad';
+    });
+    if ($result !== 'ok') {
+        audit("login $result user=" . substr($user, 0, 40));
+        return $result === 'locked' ? 'Too many failed attempts. Try again in 15 minutes.' : 'Sign-in failed.';
+    }
+    session_regenerate_id(true);
+    $_SESSION = ['user' => $user, 'since' => time(), 'seen' => time(), 'stamp' => credential_stamp()];
+    audit("login ok user=$user");
+    return null;
+}

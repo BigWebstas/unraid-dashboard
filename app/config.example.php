@@ -1,0 +1,61 @@
+<?php
+// Copy to config.php (same folder) and fill in. Never commit config.php.
+return [
+    // Login. Generate both values with: php tools/setup-login.php
+    'username'      => 'admin',
+    'password_hash' => '',
+    'totp_secret'   => '',
+
+    // Writable by the IIS app pool, outside the site root. Holds login throttling, history, alert state and the action log.
+    'data_dir'      => __DIR__ . '/data',
+
+    // Only false for local testing over plain http.
+    'require_https' => true,
+
+    'idle_minutes'  => 30,
+    'max_hours'     => 8,
+
+    // Server-side graph history stored in app/data/metrics-history.php (minutes).
+    'history' => [
+        'retention_minutes' => 60,
+    ],
+
+    // Thresholds for the top alert banner, desktop notifications and optional outbound webhooks.
+    'alerts' => [
+        'cpu_warn'         => 85,
+        'cpu_crit'         => 95,
+        'mem_warn'         => 85,
+        'mem_crit'         => 95,
+        'disk_temp_warn'     => 45,   // °C for spinning parity/array HDDs
+        'disk_temp_crit'     => 55,
+        'cache_temp_warn'    => 55,   // °C for SSD/NVMe cache pools
+        'cache_temp_crit'    => 65,
+        'array_warn'         => 85,
+        'array_crit'         => 95,
+        'cooldown_minutes'   => 30,
+        'quiet_hours'        => '',   // optional e.g. '23:00-07:00' suppresses warn webhooks overnight (crit still fires)
+        'ai_filter_webhooks' => true, // when AI is enabled, suppress Unraid notification webhooks if all items are AI-classified as noise/monitor
+        'webhooks'           => [
+            // ['type' => 'discord', 'url' => 'https://discord.com/api/webhooks/...'],
+            // ['type' => 'ntfy',    'url' => 'https://ntfy.sh/your-topic', 'token' => ''],
+            // ['type' => 'generic', 'url' => 'https://example.com/webhook', 'headers' => []],
+        ],
+    ],
+
+    // Optional AI notification triage (set provider to 'gemini' or 'claude' and supply api_key).
+    // Leave empty to disable. Defaults: gemini-2.5-flash (gemini) / claude-sonnet-4-5 (claude).
+    'ai' => [
+        'provider'    => '',   // 'gemini' | 'claude'
+        'api_key'     => '',
+        'model'       => '',   // optional override
+        'auto_triage' => true, // automatically triage new unread notifications on load and poll
+    ],
+
+    // One API key per server (Unraid: Settings > Management Access > API Keys).
+    // 'protected' containers and 'protected_vms' can be viewed but never controlled from the page.
+    'servers' => [
+        'zuse' => ['name' => 'ZUSE', 'url' => 'http://192.168.1.140', 'api_key' => '', 'protected' => ['cortex'], 'protected_vms' => []],
+        'clu'  => ['name' => 'CLU',  'url' => 'http://192.168.1.186', 'api_key' => '', 'protected' => [], 'protected_vms' => []],
+        'tron' => ['name' => 'TRON', 'url' => 'http://192.168.1.105', 'api_key' => '', 'protected' => [], 'protected_vms' => []],
+    ],
+];

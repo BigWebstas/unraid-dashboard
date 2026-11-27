@@ -1,0 +1,750 @@
+<?php
+declare(strict_types=1);
+
+// Each section is its own query so a missing permission or schema difference only blanks that card.
+const SECTIONS = [
+    'system'         => '{ info { os { uptime } versions { core { unraid } } } }',
+    'metrics'        => '{ metrics { cpu { percentTotal } memory { percentTotal total available } } }',
+    'array'          => '{ array { state capacity { kilobytes { free used total } }
+        parities { name status temp numErrors }
+        disks { name status temp numErrors fsSize fsUsed }
+        caches { name status temp numErrors fsSize fsUsed }
+        parityCheckStatus { status date errors progress running paused speed correcting } } }',
+    'parity_history' => '{ parityHistory { date duration speed status errors } }',
+    'disks'          => '{ disks { device name smartStatus temperature isSpinning } }',
+    'ups'            => '{ upsDevices { id name model status battery { chargeLevel estimatedRuntime health } power { loadPercentage currentPower nominalPower } } }',
+    'flash'          => '{ flash { id vendor product } }',
+    'plugins'        => '{ plugins { name version } }',
+    'docker'         => '{ docker { containers { id names image state status autoStart webUiUrl isUpdateAvailable }
+        portConflicts { lanPorts { lanIpPort containers { name } } containerPorts { privatePort type containers { name } } } } }',
+    'vms'            => '{ vms { domains { id name state } } }',
+    'shares'         => '{ shares { name free used } }',
+    'notifications'  => '{ notifications { overview { unread { info warning alert total } }
+        list(filter: { type: UNREAD, offset: 0, limit: 40 }) { id title subject description importance timestamp } } }',
+];
+
+function gql_handle(array $server, string $query, array $variables = [], int $timeout = 12): CurlHandle
+{
+    $h = curl_init(rtrim($server['url'], '/') . '/graphql');
+    $body = ['query' => $query] + ($variables ? ['variables' => $variables] : []);
+    curl_setopt_array($h, [
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode($body),
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/json', 'x-api-key: ' . $server['api_key']],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 4,
+        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_FOLLOWLOCATION => false, // never forward the key elsewhere
+    ]);
+    curl_apply_tls($h, (bool) ($server['verify_tls'] ?? true));
+    return $h;
+}
+
+/** @return array{data: ?array, error: ?string, reachable: bool} */
+function gql_result(CurlHandle $h, ?string $raw): array
+{
+    $status = curl_getinfo($h, CURLINFO_RESPONSE_CODE);
+    if ($status === 0) {
+        return ['data' => null, 'error' => 'Unreachable', 'reachable' => false];
+    }
+    $json = json_decode((string) $raw, true);
+    if (!is_array($json)) {
+        return ['data' => null, 'error' => "HTTP $status from server", 'reachable' => true];
+    }
+    $error = isset($json['errors'][0]['message']) ? substr($json['errors'][0]['message'], 0, 200) : null;
+    return ['data' => $json['data'] ?? null, 'error' => $error, 'reachable' => true];
+}
+
+function gql(array $server, string $query, array $variables = [], int $timeout = 60): array
+{
+    $h = gql_handle($server, $query, $variables, $timeout);
+    $raw = curl_exec($h);
+    return gql_result($h, $raw === false ? null : $raw);
+}
+
+/** Run many queries in parallel. $jobs: [[server, query, timeout], ...]; results keep the same keys. */
+function gql_many(array $jobs): array
+{
+    $multi = curl_multi_init();
+    $handles = [];
+    foreach ($jobs as $i => [$server, $query, $timeout]) {
+        $handles[$i] = gql_handle($server, $query, [], $timeout);
+        curl_multi_add_handle($multi, $handles[$i]);
+    }
+    do {
+        $state = curl_multi_exec($multi, $running);
+        if ($running) {
+            curl_multi_select($multi, 1.0);
+        }
+    } while ($running && $state === CURLM_OK);
+
+    $out = [];
+    foreach ($handles as $i => $h) {
+        $out[$i] = gql_result($h, curl_multi_getcontent($h));
+        curl_multi_remove_handle($multi, $h);
+    }
+    return $out;
+}
+
+/**
+ * Physical uplinks and their VLANs. Docker, VPN and per-container interfaces are left out so
+ * traffic is not counted twice. A server can override this with 'interfaces' => ['br0', ...].
+ */
+function uplinks(array $server, array $all): array
+{
+    if (!empty($server['interfaces'])) {
+        return array_values(array_filter($all, fn($n) => in_array($n['name'], $server['interfaces'], true)));
+    }
+    $bridged = (bool) array_filter($all, fn($n) => preg_match('/^br0(\.\d+)?$/', $n['name']));
+    // When br0 exists, eth and bond devices are its members.
+    $pattern = $bridged ? '/^(br0(\.\d+)?|wlan\d+)$/' : '/^(eth\d+|bond\d+|wlan\d+)(\.\d+)?$/';
+    return array_values(array_filter($all, fn($n) => preg_match($pattern, $n['name'])));
+}
+
+/** Extract max CPU and Disk/NVMe temperatures (in °C) from metrics.temperature.sensors. */
+function extract_temps(array $sensors): array
+{
+    $cpu = null;
+    $disk = null;
+    foreach ($sensors as $s) {
+        $val = $s['current']['value'] ?? null;
+        if (!is_numeric($val)) {
+            continue;
+        }
+        $c = (float) $val;
+        if (strtoupper((string) ($s['current']['unit'] ?? 'CELSIUS')) === 'FAHRENHEIT') {
+            $c = ($c - 32.0) * 5.0 / 9.0;
+        }
+        $type = strtoupper((string) ($s['type'] ?? ''));
+        if ($type === 'CPU_PACKAGE' || $type === 'CPU_CORE') {
+            $cpu = $cpu === null ? $c : max($cpu, $c);
+        } elseif ($type === 'DISK' || $type === 'NVME') {
+            $disk = $disk === null ? $c : max($disk, $c);
+        }
+    }
+    return [
+        'cpu_temp'  => $cpu !== null ? round($cpu, 1) : null,
+        'disk_temp' => $disk !== null ? round($disk, 1) : null,
+    ];
+}
+
+/** CPU, memory, temperatures and cumulative network counters, for the graphs. */
+function metrics_all(array $servers): array
+{
+    $query = '{ metrics { cpu { percentTotal } memory { percentTotal } temperature { sensors { type current { value unit } } } network { name bytesReceived bytesSent lastUpdated } } }';
+    $jobs = [];
+    foreach ($servers as $key => $server) {
+        if (!empty($server['api_key'])) {
+            $jobs[$key] = [$server, $query, 8]; // listing many interfaces can take seconds
+        }
+    }
+    $results = gql_many($jobs);
+    $out = [];
+    foreach ($servers as $key => $server) {
+        $m = $results[$key]['data']['metrics'] ?? null;
+        $net = uplinks($server, $m['network'] ?? []);
+        $temps = extract_temps($m['temperature']['sensors'] ?? []);
+        $out[] = [
+            'key'       => $key,
+            'name'      => $server['name'],
+            'cpu'       => isset($m['cpu']['percentTotal']) ? round((float) $m['cpu']['percentTotal'], 1) : null,
+            'mem'       => isset($m['memory']['percentTotal']) ? round((float) $m['memory']['percentTotal'], 1) : null,
+            'cpu_temp'  => $temps['cpu_temp'],
+            'disk_temp' => $temps['disk_temp'],
+            'net'       => $net ? [
+                'rx'         => array_sum(array_map(fn($n) => (float) $n['bytesReceived'], $net)),
+                'tx'         => array_sum(array_map(fn($n) => (float) $n['bytesSent'], $net)),
+                'at'         => $net[0]['lastUpdated'],
+                'interfaces' => array_column($net, 'name'),
+            ] : null,
+        ];
+    }
+    return $out;
+}
+
+/**
+ * Poll live metrics, compute server-side network rates, append to app/data/metrics-history.php
+ * (fine ring buffer up to 60m + 5-minute downsampled buckets up to 24h), and return requested window.
+ */
+function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sinceMs = 0, bool $pollLive = true): array
+{
+    $fineSec = max(300, (int) (config()['history']['retention_minutes'] ?? 60) * 60);
+    $coarseSec = 24 * 3600;
+    $windowSec = max(60, min($coarseSec, $windowSec));
+    $live = $pollLive ? metrics_all($servers) : null;
+    $nowMs = (int) round(microtime(true) * 1000);
+
+    $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec): array {
+        $h['names'] = array_values(array_map(fn($k, $s) => [$k, $s['name']], array_keys($servers), $servers));
+        $prevNet = $h['prev_net'] ?? [];
+        $samples = $h['samples'] ?? [];
+        $coarse = $h['coarse'] ?? [];
+
+        if ($live !== null) {
+            $last = $samples ? $samples[count($samples) - 1] : null;
+            $v = [];
+            foreach ($live as $s) {
+                $k = $s['key'];
+                $rx = null;
+                $tx = null;
+                $net = $s['net'];
+                if ($net && !empty($net['at'])) {
+                    try {
+                        $atMs = (int) round((float) (new DateTimeImmutable((string) $net['at']))->format('U.u') * 1000);
+                    } catch (Throwable) {
+                        $atMs = $nowMs;
+                    }
+                    $old = $prevNet[$k] ?? null;
+                    if ($old && isset($old['at'], $old['rx'], $old['tx'])) {
+                        $dt = ($atMs - (int) $old['at']) / 1000.0;
+                        // Allow up to 120s gap so 1-minute CLI cron polls compute valid rates too.
+                        if ($dt > 0 && $dt <= 125 && $net['rx'] >= $old['rx'] && $net['tx'] >= $old['tx']) {
+                            $rx = round(($net['rx'] - $old['rx']) / $dt, 1);
+                            $tx = round(($net['tx'] - $old['tx']) / $dt, 1);
+                        }
+                    }
+                    $prevNet[$k] = ['rx' => $net['rx'], 'tx' => $net['tx'], 'at' => $atMs];
+                } else {
+                    unset($prevNet[$k]);
+                }
+                $v[$k] = [
+                    'cpu'       => $s['cpu'],
+                    'mem'       => $s['mem'],
+                    'cpu_temp'  => $s['cpu_temp'],
+                    'disk_temp' => $s['disk_temp'],
+                    'rx'        => $rx,
+                    'tx'        => $tx,
+                ];
+            }
+            $h['prev_net'] = $prevNet;
+            // Throttle writes if multiple browser tabs poll within 3 seconds of each other.
+            if (!$last || ($nowMs - (int) $last['t']) >= 3500) {
+                $samples[] = ['t' => $nowMs, 'v' => $v];
+                // Update 5-minute downsampled bucket for 24h view.
+                $bucketMs = intdiv($nowMs, 300000) * 300000;
+                $cIdx = count($coarse) - 1;
+                if ($cIdx >= 0 && (int) ($coarse[$cIdx]['b'] ?? 0) === $bucketMs) {
+                    $b =& $coarse[$cIdx];
+                    $n = (int) ($b['n'] ?? 1) + 1;
+                    $b['t'] = $nowMs;
+                    $b['n'] = $n;
+                    foreach ($v as $sk => $sv) {
+                        $cur = $b['v'][$sk] ?? [];
+                        foreach (['cpu', 'mem', 'rx', 'tx'] as $avgKey) {
+                            if ($sv[$avgKey] !== null) {
+                                $cur[$avgKey] = isset($cur[$avgKey])
+                                    ? round((($cur[$avgKey] * ($n - 1)) + $sv[$avgKey]) / $n, 1)
+                                    : $sv[$avgKey];
+                            }
+                        }
+                        foreach (['cpu_temp', 'disk_temp'] as $maxKey) {
+                            if ($sv[$maxKey] !== null) {
+                                $cur[$maxKey] = isset($cur[$maxKey]) ? max($cur[$maxKey], $sv[$maxKey]) : $sv[$maxKey];
+                            }
+                        }
+                        $b['v'][$sk] = $cur;
+                    }
+                    unset($b);
+                } else {
+                    $coarse[] = ['b' => $bucketMs, 't' => $nowMs, 'n' => 1, 'v' => $v];
+                }
+            }
+        }
+
+        $fineCutoff = $nowMs - $fineSec * 1000;
+        $samples = array_values(array_filter($samples, fn($x) => (int) ($x['t'] ?? 0) >= $fineCutoff));
+        if (count($samples) > 1000) {
+            $samples = array_slice($samples, -1000);
+        }
+        $coarseCutoff = $nowMs - $coarseSec * 1000;
+        $coarse = array_values(array_filter($coarse, fn($x) => (int) ($x['t'] ?? 0) >= $coarseCutoff));
+        if (count($coarse) > 320) {
+            $coarse = array_slice($coarse, -320);
+        }
+        $h['samples'] = $samples;
+        $h['coarse'] = $coarse;
+        return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse];
+    });
+
+    if ($windowSec > $fineSec && $sinceMs === 0) {
+        $minT = $nowMs - $windowSec * 1000;
+        $earliestFine = $history['samples'] ? (int) $history['samples'][0]['t'] : $nowMs;
+        $older = array_values(array_filter(
+            $history['coarse'],
+            fn($x) => (int) $x['t'] >= $minT && (int) $x['t'] < $earliestFine
+        ));
+        $olderClean = array_map(fn($x) => ['t' => $x['t'], 'v' => $x['v']], $older);
+        // Downsample the fine tail lightly for 24h view (every 4th point + latest) to keep payload compact.
+        $fine = $history['samples'];
+        if (count($fine) > 120) {
+            $step = max(2, intdiv(count($fine), 90));
+            $picked = [];
+            foreach ($fine as $idx => $pt) {
+                if ($idx % $step === 0 || $idx === count($fine) - 1) {
+                    $picked[] = $pt;
+                }
+            }
+            $fine = $picked;
+        }
+        $filtered = array_merge($olderClean, $fine);
+    } else {
+        $minT = $sinceMs > 0 ? $sinceMs : ($nowMs - $windowSec * 1000);
+        $filtered = array_values(array_filter(
+            $history['samples'],
+            fn($x) => $sinceMs > 0 ? ((int) $x['t'] > $sinceMs) : ((int) $x['t'] >= $minT)
+        ));
+    }
+
+    return [
+        'servers' => $live ?? [],
+        'names'   => $history['names'],
+        'samples' => $filtered,
+        'now'     => $nowMs,
+    ];
+}
+
+/** Dismissing archives notifications; they stay in the server's archive. */
+function notification_action(array $server, string $action, string $id, array $ids = [], ?string $importance = null): array
+{
+    if ($action === 'dismiss') {
+        if ($id === '' || strlen($id) > 400) {
+            return [400, 'Bad notification id'];
+        }
+        $r = gql($server, 'mutation($id: PrefixedID!) { archiveNotification(id: $id) { id } }', ['id' => $id]);
+        $done = 'Notification dismissed';
+    } elseif ($action === 'dismiss_selected') {
+        $clean = array_values(array_filter($ids, fn($x) => is_string($x) && $x !== '' && strlen($x) <= 400));
+        if (!$clean || count($clean) > 100) {
+            return [400, 'Select 1 to 100 notifications'];
+        }
+        $r = gql($server, 'mutation($ids: [PrefixedID!]!) { archiveNotifications(ids: $ids) { unread { total } } }', ['ids' => $clean]);
+        $n = count($clean);
+        $done = "$n notification" . ($n === 1 ? '' : 's') . ' dismissed';
+    } else {
+        $imp = $importance !== null && $importance !== '' ? strtoupper($importance) : null;
+        if ($imp !== null && !in_array($imp, ['INFO', 'WARNING', 'ALERT'], true)) {
+            return [400, 'Bad importance filter'];
+        }
+        if ($imp !== null) {
+            $r = gql($server, 'mutation($importance: NotificationImportance) { archiveAll(importance: $importance) { unread { total } } }', ['importance' => $imp]);
+            $done = 'All ' . strtolower($imp) . ' notifications dismissed';
+        } else {
+            $r = gql($server, 'mutation { archiveAll { unread { total } } }');
+            $done = 'All notifications dismissed';
+        }
+    }
+    audit("action=$action server={$server['name']}" . ($importance ? " importance=$importance" : '') . ' result=' . ($r['error'] ?? 'ok'));
+    return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: $done"];
+}
+
+/** Dismiss unread notifications across all configured servers. */
+function notification_dismiss_all_servers(array $servers, ?string $importance = null): array
+{
+    $imp = $importance !== null && $importance !== '' ? strtoupper($importance) : null;
+    if ($imp !== null && !in_array($imp, ['INFO', 'WARNING', 'ALERT'], true)) {
+        return [400, 'Bad importance filter'];
+    }
+    $ok = 0;
+    $errors = [];
+    foreach ($servers as $server) {
+        if (empty($server['api_key'])) {
+            continue;
+        }
+        [$st, $msg] = notification_action($server, 'dismiss_all', '', [], $imp);
+        if ($st === 200) {
+            $ok++;
+        } else {
+            $errors[] = "{$server['name']} ($msg)";
+        }
+    }
+    $label = $imp ? strtolower($imp) . ' notifications' : 'notifications';
+    if ($errors) {
+        return [502, "Dismissed $label on $ok server(s); failed: " . implode(', ', $errors)];
+    }
+    return [200, "Dismissed $label on $ok server" . ($ok === 1 ? '' : 's')];
+}
+
+/** All sections of all servers, fetched in parallel. */
+function status_all(array $servers): array
+{
+    $jobs = [];
+    $out = [];
+    foreach ($servers as $key => $server) {
+        $out[$key] = ['key' => $key, 'name' => $server['name'], 'url' => $server['url'], 'reachable' => false, 'sections' => [], 'errors' => []];
+        if (empty($server['api_key'])) {
+            $out[$key]['errors']['config'] = 'No API key configured';
+            continue;
+        }
+        foreach (SECTIONS as $section => $query) {
+            $timeout = $section === 'disks' ? 18 : 12;
+            $jobs["$key|$section"] = [$server, $query, $timeout];
+        }
+    }
+    foreach (gql_many($jobs) as $job => $r) {
+        [$key, $section] = explode('|', $job);
+        $out[$key]['reachable'] = $out[$key]['reachable'] || $r['reachable'];
+        if (!empty($r['data'])) {
+            $out[$key]['sections'] += $r['data'];
+        }
+        // Optional or service-disabled sections are not faults.
+        $err = (string) ($r['error'] ?? '');
+        $ignorable = ($section === 'vms' && str_contains($err, 'VMs are not available'))
+            || ($section === 'parity_history' && (str_contains($err, 'not found') || str_contains($err, 'Forbidden')))
+            || ($section === 'ups' && (str_contains($err, 'Forbidden') || str_contains($err, 'not available')))
+            || ($section === 'flash' && str_contains($err, 'Forbidden'))
+            || ($section === 'plugins' && str_contains($err, 'Forbidden'))
+            || ($section === 'disks' && $err === 'Unreachable');
+        if ($r['error'] && !$ignorable) {
+            $out[$key]['errors'][$section] = $r['error'];
+        }
+    }
+    foreach ($out as $key => &$s) {
+        $protected = array_map('strtolower', $servers[$key]['protected'] ?? []);
+        if (isset($s['sections']['docker']['containers'])) {
+            foreach ($s['sections']['docker']['containers'] as &$c) {
+                $c['protected'] = in_array(container_name($c), $protected, true);
+            }
+            unset($c);
+        }
+        $protectedVms = array_map('strtolower', $servers[$key]['protected_vms'] ?? []);
+        if (isset($s['sections']['vms']['domains'])) {
+            foreach ($s['sections']['vms']['domains'] as &$v) {
+                $v['protected'] = in_array(strtolower((string) ($v['name'] ?? '')), $protectedVms, true);
+            }
+            unset($v);
+        }
+    }
+    return array_values($out);
+}
+
+function container_name(array $c): string
+{
+    return strtolower(ltrim($c['names'][0] ?? '', '/'));
+}
+
+function is_dead_container(array $c): bool
+{
+    return ($c['state'] ?? '') !== 'RUNNING'
+        && preg_match('/^dead\b/i', trim((string) ($c['status'] ?? ''))) === 1;
+}
+
+function run_container_mutation(array $server, string $id, string $action): array
+{
+    if ($action === 'remove_dead') {
+        return gql($server, 'mutation($id: PrefixedID!) { docker { removeContainer(id: $id, withImage: false) } }', ['id' => $id]);
+    }
+    if ($action === 'update') {
+        return gql($server, 'mutation($id: PrefixedID!) { docker { updateContainer(id: $id) { id state } } }', ['id' => $id], 120);
+    }
+    $run = fn(string $verb) => gql($server, "mutation(\$id: PrefixedID!) { docker { $verb(id: \$id) { state } } }", ['id' => $id]);
+    $r = $run($action);
+    // Older Unraid API versions have no restart mutation.
+    if ($action === 'restart' && str_contains((string) $r['error'], 'Cannot query field')) {
+        $r = $run('stop');
+        if (!$r['error']) {
+            $r = $run('start');
+        }
+    }
+    return $r;
+}
+
+/** @return array{0: int, 1: string} HTTP status and message */
+function container_action(array $server, string $id, string $action): array
+{
+    if (!in_array($action, ['start', 'stop', 'restart', 'remove_dead', 'update'], true)) {
+        return [400, 'Unknown action'];
+    }
+    // Look the container up fresh: the id from the browser is never trusted on its own.
+    $list = gql($server, '{ docker { containers { id names state status } } }', [], 15);
+    $found = null;
+    foreach ($list['data']['docker']['containers'] ?? [] as $c) {
+        if ($c['id'] === $id) {
+            $found = $c;
+        }
+    }
+    if (!$found) {
+        return [$list['error'] ? 502 : 404, $list['error'] ?? 'No such container'];
+    }
+    $name = container_name($found);
+    if (in_array($name, array_map('strtolower', $server['protected'] ?? []), true)) {
+        return [403, "$name is protected"];
+    }
+    if ($action === 'remove_dead' && !is_dead_container($found)) {
+        return [409, "$name is not dead"];
+    }
+    $r = run_container_mutation($server, $id, $action);
+    audit("action=$action server={$server['name']} container=$name result=" . ($r['error'] ?? 'ok'));
+    $done = match ($action) {
+        'remove_dead' => "$name: dead container removed",
+        'update'      => "$name: update completed",
+        default       => "$name: $action done",
+    };
+    return $r['error'] ? [502, $r['error']] : [200, $done];
+}
+
+/** Bulk Docker actions: start stopped auto-start, restart unhealthy, remove dead, or update outdated containers. */
+function docker_bulk_action(array $server, string $action): array
+{
+    if (!in_array($action, ['docker_start_stopped', 'docker_restart_unhealthy', 'docker_remove_dead', 'docker_update_all'], true)) {
+        return [400, 'Unknown action'];
+    }
+    $list = gql($server, '{ docker { containers { id names state status autoStart isUpdateAvailable } } }', [], 15);
+    if ($list['error'] && empty($list['data']['docker']['containers'])) {
+        return [502, $list['error']];
+    }
+    $protected = array_map('strtolower', $server['protected'] ?? []);
+    $verb = match ($action) {
+        'docker_start_stopped'     => 'start',
+        'docker_restart_unhealthy' => 'restart',
+        'docker_remove_dead'       => 'remove_dead',
+        'docker_update_all'        => 'update',
+    };
+    $ok = 0;
+    $skipped = 0;
+    $errors = [];
+
+    foreach ($list['data']['docker']['containers'] ?? [] as $c) {
+        $match = match ($action) {
+            'docker_start_stopped'     => ($c['state'] ?? '') !== 'RUNNING' && !empty($c['autoStart']) && !is_dead_container($c),
+            'docker_restart_unhealthy' => (bool) preg_match('/unhealthy/i', (string) ($c['status'] ?? '')),
+            'docker_remove_dead'       => is_dead_container($c),
+            'docker_update_all'        => !empty($c['isUpdateAvailable']) && !is_dead_container($c),
+        };
+        if (!$match) {
+            continue;
+        }
+        $name = container_name($c);
+        if (in_array($name, $protected, true)) {
+            $skipped++;
+            continue;
+        }
+        $r = run_container_mutation($server, $c['id'], $verb);
+        audit("action=$action server={$server['name']} container=$name result=" . ($r['error'] ?? 'ok'));
+        if ($r['error']) {
+            $errors[] = "$name ({$r['error']})";
+        } else {
+            $ok++;
+        }
+    }
+
+    if ($ok === 0 && !$errors) {
+        $note = $skipped ? " (skipped $skipped protected)" : '';
+        return [200, "{$server['name']}: no containers needed action$note"];
+    }
+    $past = match ($verb) {
+        'start'       => 'started',
+        'restart'     => 'restarted',
+        'remove_dead' => 'removed',
+        'update'      => 'updated',
+    };
+    $noun = $verb === 'remove_dead' ? 'dead container' : 'container';
+    $msg = "{$server['name']}: $past $ok $noun" . ($ok === 1 ? '' : 's');
+    if ($skipped) {
+        $msg .= " ($skipped protected skipped)";
+    }
+    if ($errors) {
+        return [502, "$msg; failed: " . implode(', ', array_slice($errors, 0, 3))];
+    }
+    return [200, $msg];
+}
+
+/** Fetch full details for one Docker container (ports, mounts, sizes, Tailscale, command). */
+function container_details(array $server, string $id): array
+{
+    $list = gql($server, '{ docker { containers { id names } } }', [], 15);
+    $exists = false;
+    foreach ($list['data']['docker']['containers'] ?? [] as $c) {
+        if (($c['id'] ?? '') === $id) {
+            $exists = true;
+            break;
+        }
+    }
+    if (!$exists) {
+        return [$list['error'] ? 502 : 404, $list['error'] ?? 'No such container'];
+    }
+    $q = 'query($id: PrefixedID!) { docker { container(id: $id) { id names image command state status autoStart webUiUrl isUpdateAvailable isOrphaned sizeRootFs sizeRw sizeLog lanIpPorts ports { ip privatePort publicPort type } mounts tailscaleEnabled tailscaleStatus { online backendState keyExpired keyExpiryDays webUiUrl } } } }';
+    $r = gql($server, $q, ['id' => $id], 15);
+    if ($r['error'] || empty($r['data']['docker']['container'])) {
+        return [502, $r['error'] ?? 'Could not load container details'];
+    }
+    $c = $r['data']['docker']['container'];
+    $protected = array_map('strtolower', $server['protected'] ?? []);
+    $c['protected'] = in_array(container_name($c), $protected, true);
+    return [200, ['server' => $server['name'], 'container' => $c]];
+}
+
+/** Toggle a container's autoStart flag via updateAutostartConfiguration. */
+function container_autostart(array $server, string $id, bool $autoStart): array
+{
+    $list = gql($server, '{ docker { containers { id names autoStart } } }', [], 15);
+    $found = null;
+    foreach ($list['data']['docker']['containers'] ?? [] as $c) {
+        if (($c['id'] ?? '') === $id) {
+            $found = $c;
+            break;
+        }
+    }
+    if (!$found) {
+        return [$list['error'] ? 502 : 404, $list['error'] ?? 'No such container'];
+    }
+    $name = container_name($found);
+    if (in_array($name, array_map('strtolower', $server['protected'] ?? []), true)) {
+        return [403, "$name is protected"];
+    }
+    $q = 'mutation($entries: [DockerAutostartEntryInput!]!) { docker { updateAutostartConfiguration(entries: $entries) } }';
+    $r = gql($server, $q, ['entries' => [['id' => $id, 'autoStart' => $autoStart]]], 15);
+    $stateStr = $autoStart ? 'on' : 'off';
+    audit("action=docker_autostart server={$server['name']} container=$name autostart=$stateStr result=" . ($r['error'] ?? 'ok'));
+    return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: $name auto-start $stateStr"];
+}
+
+/** Refresh Docker image update digests on a server. */
+function docker_refresh_digests(array $server): array
+{
+    $r = gql($server, 'mutation { refreshDockerDigests }', [], 60);
+    audit("action=docker_refresh_digests server={$server['name']} result=" . ($r['error'] ?? 'ok'));
+    return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: checked for container updates"];
+}
+
+/** Fetch recent log lines for one Docker container (read-only; allowed on protected containers). */
+function container_logs(array $server, string $id, int $tail = 200, ?string $since = null): array
+{
+    $list = gql($server, '{ docker { containers { id names state status } } }', [], 15);
+    $found = null;
+    foreach ($list['data']['docker']['containers'] ?? [] as $c) {
+        if (($c['id'] ?? '') === $id) {
+            $found = $c;
+        }
+    }
+    if (!$found) {
+        return [$list['error'] ? 502 : 404, $list['error'] ?? 'No such container'];
+    }
+    $tail = max(10, min(1000, $tail));
+    $vars = ['id' => $id, 'tail' => $tail];
+    if ($since !== null && $since !== '') {
+        if (strlen($since) > 40 || !preg_match('/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})$/', $since)) {
+            return [400, 'Bad since timestamp'];
+        }
+        $vars['since'] = $since;
+    }
+    $query = 'query($id: PrefixedID!, $tail: Int, $since: DateTime) { docker { logs(id: $id, tail: $tail, since: $since) { containerId cursor lines { timestamp message } } } }';
+    $r = gql($server, $query, $vars, 15);
+    if ($r['error']) {
+        return [502, $r['error']];
+    }
+    $logs = $r['data']['docker']['logs'] ?? [];
+    return [200, [
+        'server'    => $server['name'],
+        'container' => ltrim((string) ($found['names'][0] ?? $id), '/'),
+        'state'     => (string) ($found['state'] ?? ''),
+        'status'    => (string) ($found['status'] ?? ''),
+        'cursor'    => $logs['cursor'] ?? null,
+        'lines'     => is_array($logs['lines'] ?? null) ? $logs['lines'] : [],
+    ]];
+}
+
+/** List available Unraid system log files (requires Read: Logs API key scope). */
+function system_log_files(array $server): array
+{
+    $r = gql($server, '{ logFiles { name path size modifiedAt } }', [], 12);
+    if ($r['error']) {
+        $msg = str_contains($r['error'], 'Forbidden')
+            ? 'Forbidden — grant Read: Logs on this server\'s Unraid API key'
+            : $r['error'];
+        return [str_contains($r['error'], 'Forbidden') ? 403 : 502, $msg];
+    }
+    return [200, ['server' => $server['name'], 'files' => $r['data']['logFiles'] ?? []]];
+}
+
+/** Read trailing lines from one Unraid system log file (validated against live logFiles list). */
+function system_log_content(array $server, string $path, int $lines = 200): array
+{
+    [$st, $list] = system_log_files($server);
+    if ($st !== 200) {
+        return [$st, $list];
+    }
+    $matched = null;
+    foreach ($list['files'] as $f) {
+        if (($f['path'] ?? '') === $path) {
+            $matched = $f;
+            break;
+        }
+    }
+    if (!$matched) {
+        return [404, 'Unknown log file'];
+    }
+    $lines = max(20, min(1000, $lines));
+    $r = gql(
+        $server,
+        'query($path: String!, $lines: Int) { logFile(path: $path, lines: $lines) { path content totalLines startLine } }',
+        ['path' => $path, 'lines' => $lines],
+        15
+    );
+    if ($r['error']) {
+        return [502, $r['error']];
+    }
+    $lf = $r['data']['logFile'] ?? [];
+    return [200, [
+        'server'     => $server['name'],
+        'name'       => (string) ($matched['name'] ?? basename($path)),
+        'path'       => $path,
+        'totalLines' => (int) ($lf['totalLines'] ?? 0),
+        'startLine'  => $lf['startLine'] ?? null,
+        'content'    => (string) ($lf['content'] ?? ''),
+    ]];
+}
+
+/** VM lifecycle actions with fresh lookup and protected_vms enforcement. */
+function vm_action(array $server, string $id, string $action): array
+{
+    $map = [
+        'vm_start'      => 'start',
+        'vm_stop'       => 'stop',
+        'vm_pause'      => 'pause',
+        'vm_resume'     => 'resume',
+        'vm_reboot'     => 'reboot',
+        'vm_reset'      => 'reset',
+        'vm_force_stop' => 'forceStop',
+    ];
+    if (!isset($map[$action])) {
+        return [400, 'Unknown action'];
+    }
+    $list = gql($server, '{ vms { domains { id name state } } }', [], 15);
+    $found = null;
+    foreach ($list['data']['vms']['domains'] ?? [] as $v) {
+        if (($v['id'] ?? '') === $id) {
+            $found = $v;
+        }
+    }
+    if (!$found) {
+        return [$list['error'] ? 502 : 404, $list['error'] ?? 'No such VM'];
+    }
+    $name = (string) ($found['name'] ?? $id);
+    if (in_array(strtolower($name), array_map('strtolower', $server['protected_vms'] ?? []), true)) {
+        return [403, "$name is protected"];
+    }
+    $verb = $map[$action];
+    $r = gql($server, "mutation(\$id: PrefixedID!) { vm { $verb(id: \$id) } }", ['id' => $id]);
+    audit("action=$action server={$server['name']} vm=$name result=" . ($r['error'] ?? 'ok'));
+    $label = str_replace('_', ' ', substr($action, 3));
+    return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: $name $label done"];
+}
+
+/** Parity check lifecycle controls. */
+function parity_action(array $server, string $action): array
+{
+    $queries = [
+        'parity_start'         => ['mutation { parityCheck { start(correct: false) } }', 'parity check started'],
+        'parity_start_correct' => ['mutation { parityCheck { start(correct: true) } }', 'correcting parity check started'],
+        'parity_pause'         => ['mutation { parityCheck { pause } }', 'parity check paused'],
+        'parity_resume'        => ['mutation { parityCheck { resume } }', 'parity check resumed'],
+        'parity_cancel'        => ['mutation { parityCheck { cancel } }', 'parity check cancelled'],
+    ];
+    if (!isset($queries[$action])) {
+        return [400, 'Unknown action'];
+    }
+    [$query, $done] = $queries[$action];
+    $r = gql($server, $query, [], 30);
+    audit("action=$action server={$server['name']} result=" . ($r['error'] ?? 'ok'));
+    return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: $done"];
+}

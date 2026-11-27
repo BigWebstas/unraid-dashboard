@@ -1,0 +1,18 @@
+{
+  "name": "Unraid Dashboard",
+  "short_name": "Unraid",
+  "description": "Fleet monitoring, controls, graphs, and AI triage for Unraid servers.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101214",
+  "theme_color": "#101214",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

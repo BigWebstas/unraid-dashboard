@@ -1,0 +1,292 @@
+<?php
+declare(strict_types=1);
+require __DIR__ . '/path.php';
+require APP_DIR . '/lib.php';
+require APP_DIR . '/unraid.php';
+require APP_DIR . '/alerts.php';
+require APP_DIR . '/ai.php';
+boot();
+
+if (!logged_in()) {
+    fail(401, 'Signed out');
+}
+$servers = config()['servers'];
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'metrics') {
+    // Graph polling never extends the idle timeout.
+    session_write_close();
+    $window = (int) ($_GET['window'] ?? 300);
+    $since = (int) ($_GET['since'] ?? 0);
+    header('Content-Type: application/json');
+    echo json_encode(record_and_fetch_metrics($servers, $window, $since));
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'logs') {
+    if (($_GET['active'] ?? '') === '1') {
+        $_SESSION['seen'] = time();
+    }
+    session_write_close();
+    $key = is_string($_GET['server'] ?? null) ? $_GET['server'] : '';
+    $id = is_string($_GET['id'] ?? null) ? $_GET['id'] : '';
+    $tail = is_numeric($_GET['tail'] ?? null) ? (int) $_GET['tail'] : 200;
+    $since = is_string($_GET['since'] ?? null) && $_GET['since'] !== '' ? $_GET['since'] : null;
+    if (!isset($servers[$key]) || $id === '') {
+        fail(400, 'Bad request');
+    }
+    [$status, $result] = container_logs($servers[$key], $id, $tail, $since);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'Could not fetch logs');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'syslogs') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    $key = is_string($_GET['server'] ?? null) ? $_GET['server'] : '';
+    if (!isset($servers[$key])) {
+        fail(400, 'Bad request');
+    }
+    [$status, $result] = system_log_files($servers[$key]);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'Could not list log files');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'syslog') {
+    if (($_GET['active'] ?? '') === '1') {
+        $_SESSION['seen'] = time();
+    }
+    session_write_close();
+    $key = is_string($_GET['server'] ?? null) ? $_GET['server'] : '';
+    $path = is_string($_GET['path'] ?? null) ? $_GET['path'] : '';
+    $lines = is_numeric($_GET['lines'] ?? null) ? (int) $_GET['lines'] : 200;
+    if (!isset($servers[$key]) || $path === '') {
+        fail(400, 'Bad request');
+    }
+    [$status, $result] = system_log_content($servers[$key], $path, $lines);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'Could not read log file');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'container') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    $key = is_string($_GET['server'] ?? null) ? $_GET['server'] : '';
+    $id = is_string($_GET['id'] ?? null) ? $_GET['id'] : '';
+    if (!isset($servers[$key]) || $id === '') {
+        fail(400, 'Bad request');
+    }
+    [$status, $result] = container_details($servers[$key], $id);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'Could not fetch container details');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'audit') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    $limit = is_numeric($_GET['limit'] ?? null) ? (int) $_GET['limit'] : 200;
+    header('Content-Type: application/json');
+    echo json_encode(['entries' => read_audit_log($limit)]);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    // Background refreshes do not extend the idle timeout; only a person's activity does.
+    if (($_GET['active'] ?? '') === '1') {
+        $_SESSION['seen'] = time();
+    }
+    session_write_close();
+    $ai = ai_config();
+    $status = attach_cached_triage(status_all($servers), $ai);
+    $cfg = alert_config();
+    $rawAlerts = evaluate_alerts($status, $cfg);
+    dispatch_alert_webhooks($rawAlerts, $cfg, $status);
+    $alertInfo = attach_alert_state($rawAlerts);
+    header('Content-Type: application/json');
+    echo json_encode([
+        'time'       => time(),
+        'servers'    => $status,
+        'alerts'     => $alertInfo['alerts'],
+        'ai'         => [
+            'enabled'     => $ai['enabled'],
+            'auto_triage' => $ai['auto_triage'],
+            'provider'    => $ai['provider'],
+            'model'       => $ai['model'],
+        ],
+        'webhooks'   => count(is_array($cfg['webhooks'] ?? null) ? $cfg['webhooks'] : []),
+        'thresholds' => [
+            'disk_temp_warn'  => $cfg['disk_temp_warn'],
+            'disk_temp_crit'  => $cfg['disk_temp_crit'],
+            'cache_temp_warn' => $cfg['cache_temp_warn'],
+            'cache_temp_crit' => $cfg['cache_temp_crit'],
+        ],
+    ]);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    fail(405, 'Method not allowed');
+}
+if (!csrf_ok($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null)) {
+    fail(403, 'Bad token');
+}
+$in = json_decode((string) file_get_contents('php://input'), true);
+$key = is_array($in) && is_string($in['server'] ?? null) ? $in['server'] : '';
+$action = is_array($in) && is_string($in['action'] ?? null) ? $in['action'] : '';
+$id = is_array($in) && is_string($in['id'] ?? null) ? $in['id'] : '';
+$ids = is_array($in) && is_array($in['ids'] ?? null) ? $in['ids'] : [];
+$importance = is_array($in) && is_string($in['importance'] ?? null) ? $in['importance'] : null;
+$minutes = is_array($in) && is_numeric($in['minutes'] ?? null) ? (int) $in['minutes'] : 60;
+// Background auto-triage never extends the idle session timeout.
+if (!($action === 'ai_triage' && is_array($in) && !empty($in['auto']))) {
+    $_SESSION['seen'] = time();
+}
+session_write_close();
+
+if ($action === '') {
+    fail(400, 'Bad request');
+}
+
+// Alert snooze/unsnooze and cross-server notification dismissal do not target a single Unraid server.
+if (in_array($action, ['alert_snooze', 'alert_unsnooze', 'alert_unsnooze_all'], true)) {
+    [$status, $message] = alert_snooze_action($action, $id, $minutes);
+    if ($status !== 200) {
+        fail($status, $message);
+    }
+    header('Content-Type: application/json');
+    echo json_encode(['message' => $message]);
+    exit;
+}
+
+if ($action === 'dismiss_all_servers') {
+    set_time_limit(150);
+    [$status, $message] = notification_dismiss_all_servers($servers, $importance);
+    if ($status !== 200) {
+        fail($status, $message);
+    }
+    header('Content-Type: application/json');
+    echo json_encode(['message' => $message]);
+    exit;
+}
+
+if ($action === 'ai_triage') {
+    set_time_limit(150);
+    $force = is_array($in) && !empty($in['force']);
+    [$status, $result] = triage_notifications($servers, $key !== '' ? $key : null, $force);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'AI triage failed');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($action === 'test_webhooks') {
+    $cfg = alert_config();
+    [$status, $message] = send_webhook_message(
+        $cfg,
+        'Unraid Dashboard — Test Webhook',
+        'Webhook delivery check from Unraid Dashboard at ' . gmdate('c') . '.',
+        [['name' => 'Servers', 'value' => implode(', ', array_column($servers, 'name')), 'inline' => true]]
+    );
+    if ($status !== 200) {
+        fail($status, $message);
+    }
+    header('Content-Type: application/json');
+    echo json_encode(['message' => $message]);
+    exit;
+}
+
+if ($action === 'ai_fleet_brief' || $action === 'ai_ask') {
+    set_time_limit(150);
+    $ai = ai_config();
+    $stAll = attach_cached_triage(status_all($servers), $ai);
+    $alAll = evaluate_alerts($stAll, alert_config());
+    if ($action === 'ai_fleet_brief') {
+        [$status, $result] = ai_fleet_brief($stAll, $alAll);
+    } else {
+        $question = is_array($in) && is_string($in['question'] ?? null) ? $in['question'] : '';
+        [$status, $result] = ai_ask_fleet($stAll, $alAll, $question);
+    }
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'AI request failed');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($action === 'ai_diagnose_logs' || $action === 'ai_diagnose_syslog') {
+    set_time_limit(150);
+    if (!isset($servers[$key])) {
+        fail(400, 'Bad request');
+    }
+    $linesReq = is_array($in) && is_numeric($in['tail'] ?? null) ? (int) $in['tail'] : 150;
+    if ($action === 'ai_diagnose_logs') {
+        if ($id === '') {
+            fail(400, 'Bad request');
+        }
+        [$lst, $lres] = container_logs($servers[$key], $id, min(300, max(30, $linesReq)));
+        if ($lst !== 200) {
+            fail($lst, is_string($lres) ? $lres : 'Could not fetch container logs');
+        }
+        $logText = implode("\n", array_map(fn($l) => trim(($l['timestamp'] ?? '') . ' ' . ($l['message'] ?? '')), $lres['lines'] ?? []));
+        $target = 'Docker container ' . ($lres['container'] ?? $id);
+    } else {
+        $path = is_array($in) && is_string($in['path'] ?? null) ? $in['path'] : '';
+        if ($path === '') {
+            fail(400, 'Bad request');
+        }
+        [$lst, $lres] = system_log_content($servers[$key], $path, min(300, max(30, $linesReq)));
+        if ($lst !== 200) {
+            fail($lst, is_string($lres) ? $lres : 'Could not read system log');
+        }
+        $logText = (string) ($lres['content'] ?? '');
+        $target = 'System log ' . ($lres['name'] ?? $path);
+    }
+    [$status, $result] = diagnose_logs_with_ai($servers[$key]['name'], $target, $logText);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'AI log diagnosis failed');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+$noIdActions = ['dismiss_all', 'dismiss_selected', 'docker_start_stopped', 'docker_restart_unhealthy',
+    'docker_remove_dead', 'docker_update_all', 'docker_refresh_digests', 'parity_start', 'parity_start_correct', 'parity_pause', 'parity_resume', 'parity_cancel'];
+
+if (!isset($servers[$key]) || ($id === '' && !in_array($action, $noIdActions, true))) {
+    fail(400, 'Bad request');
+}
+
+set_time_limit(150);
+[$status, $message] = match (true) {
+    in_array($action, ['dismiss', 'dismiss_selected', 'dismiss_all'], true) => notification_action($servers[$key], $action, $id, $ids, $importance),
+    $action === 'docker_refresh_digests'                                    => docker_refresh_digests($servers[$key]),
+    $action === 'docker_autostart'                                          => container_autostart($servers[$key], $id, (bool) ($in['autoStart'] ?? false)),
+    str_starts_with($action, 'docker_')                                     => docker_bulk_action($servers[$key], $action),
+    str_starts_with($action, 'vm_')                                         => vm_action($servers[$key], $id, $action),
+    str_starts_with($action, 'parity_')                                     => parity_action($servers[$key], $action),
+    default                                                                 => container_action($servers[$key], $id, $action),
+};
+if ($status !== 200) {
+    fail($status, $message);
+}
+header('Content-Type: application/json');
+echo json_encode(['message' => $message]);

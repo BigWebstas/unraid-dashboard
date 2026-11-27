@@ -1,0 +1,78 @@
+# Unraid dashboard
+
+One page showing ZUSE, CLU and TRON: array, parity history, SMART disk health, UPS status,
+CPU and memory, Docker and VMs, shares, system logs, and notifications. Supports Docker
+controls (start/stop/restart, one-click updates, bulk recovery, dead removal, live log viewer
+with AI diagnosis), VM controls, parity check controls, bulk notification dismissal with
+auto AI triage (Gemini or Claude), live 6-chart graphing with 5m/15m/1h/24h server-side
+history, an in-app audit log viewer, and alerting with snooze, desktop notifications, and
+AI-filtered outbound webhooks.
+PHP on IIS, talking to each server's built-in Unraid GraphQL API.
+
+```
+public/   IIS site root (the only folder that is served; includes PWA manifest + icon)
+app/      code, config.php, data/ (never served)
+tools/    setup-login.php, poll.php (CLI background poller), install-tasks.ps1 (Windows Task Scheduler)
+tests/    bash tests/run.sh   (mock API, no real servers touched)
+```
+
+## Setup
+
+1. **API key on each server**: Settings > Management Access > API Keys > Create.
+   Do not use the Admin role. Grant custom permissions only:
+   - Read: Array, Disk, Docker, Info, Notifications, Share, VMs (optional: Logs, UPS, Flash, Plugins)
+   - Update: Docker (start/stop/restart/update/autostart), Notifications (dismiss / bulk dismiss), VMs (start/stop/pause/resume/reboot/reset/force stop), Array (parity check controls)
+   - Delete: Docker (remove dead containers)
+2. **Login**: `php tools/setup-login.php` creates `app/config.php`, stores a password hash and
+   prints a key to add to your authenticator app.
+3. **Config**: paste each API key into `app/config.php`. List containers under `protected`
+   and VMs under `protected_vms` that must never be controlled from the web. Optionally tune
+   `alerts` thresholds and add `webhooks` (`discord`, `ntfy`, or `generic`).
+4. **Copy** `public/`, `app/`, and `tools/` to `wwwroot\unraid\`.
+5. **IIS**: new site with physical path `wwwroot\unraid\public`, host name
+   `unraid.webstas.net`, and an HTTPS binding with a certificate. Add the DNS record.
+   Needs PHP with the `curl` extension, and URL Rewrite.
+6. **Permissions**: give the site's app pool identity Modify on `app\data` only
+   (create the folder), and Read on the rest.
+7. **Background polling & daily digest (optional, recommended)**: on Windows IIS, run
+   `powershell -ExecutionPolicy Bypass -File tools\install-tasks.ps1` (use `-Uninstall` to
+   remove) to register both `UnraidDashboard-Poll` (every 1 minute: 24/7 graph history,
+   auto AI triage, headless webhooks) and `UnraidDashboard-Digest` (daily 07:30 AI Fleet
+   Health Digest). On Linux, schedule `php tools/poll.php --quiet` (every 1m) and
+   `php tools/poll.php --digest --quiet` (daily) via cron.
+
+## Graphs, Alerting & AI
+
+- **Graphs**: CPU %, Memory %, Network RX (in), Network TX (out), Hottest disk/NVMe temp (°C),
+  and CPU temp (°C) across selectable `5m`, `15m`, `1h`, and `24h` timeframes backed by
+  `app/data/metrics-history.php`, with one-click CSV export. (Disk I/O throughput is omitted
+  because Unraid 7.3.4 reports `0` for `ArrayDisk.numReads`/`numWrites`.)
+- **Alerts**: Aggregates offline servers, CPU/memory/array capacity thresholds, separate HDD
+  (`disk_temp_warn/crit`) vs. SSD/NVMe cache (`cache_temp_warn/crit`) temp thresholds, SMART
+  failures, UPS power/battery status, Docker port conflicts, parity errors, dead/unhealthy or
+  stopped auto-start containers, crashed VMs, and unread Unraid warnings/alerts into a top
+  banner with 1h/24h snoozing (`app/data/alert-state.php`), optional browser desktop
+  notifications, webhook quiet hours (`quiet_hours`), and AI-filtered outbound webhooks.
+- **AI notification triage (optional)**: Configure `ai` in `app/config.php` with
+  `'provider' => 'gemini'` or `'claude'`, `'api_key' => '...'`, and an optional `'model'`
+  override (defaults: `gemini-2.5-flash` / `claude-sonnet-4-5`). Automatically triages new
+  unread notifications in the background on dashboard load and during `tools/poll.php` runs
+  (set `'auto_triage' => false` for manual-only), caches results in `app/data/ai-triage.php`,
+  links each category straight to the matching notifications, and adds `Dismiss N AI-noise`.
+
+## Security
+
+- Password plus time-based code; each code works once.
+- 5 failures per address (30 overall) locks sign-in for 15 minutes.
+- Sessions end after 30 minutes without activity, or 8 hours.
+- Actions need a CSRF token, are validated against fresh server lookups and `protected` /
+  `protected_vms` lists, and are logged to `app/data/audit.log.php`.
+- Both `web.config` files turn IIS output caching off. With it on, IIS served signed-in
+  responses to people who were not signed in. Do not remove that line.
+- API keys and webhook URLs stay on the IIS server and are never sent to the browser.
+- All state files in `app/data/` (`auth-state.php`, `alert-state.php`, `metrics-history.php`,
+  `audit.log.php`) carry a `<?php exit; ?>` guard.
+- IIS reaches Unraid over plain HTTP on the LAN, so the key is visible to anyone who can
+  sniff that segment. Set an `https://` URL per server if yours have trusted certificates.
+- To end all sessions, change the password with the setup script.
+- To clear a lockout, delete `app/data/auth-state.php`.
