@@ -6,8 +6,8 @@ function startCharts(host, rangeHost, fetchMetrics) {
   let windowSec = 300;
   let samples = []; // { t, v: { key: { cpu, mem, cpu_temp, disk_temp, rx, tx } } }
   let names = [];   // [[key, name]] in config order, which fixes each server's color
-  let busy = false;
-  let fullReload = true;
+  let liveBusy = false;
+  let rangeSeq = 0;
 
   const node = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids); return n; };
   const svg = (tag, attrs = {}) => {
@@ -24,13 +24,16 @@ function startCharts(host, rangeHost, fetchMetrics) {
   };
   const percent = v => v === null || v === undefined ? '–' : `${Math.round(v)}%`;
   const celsius = v => v === null || v === undefined ? '–' : `${Math.round(v)}°C`;
-  const clock = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const clock = t => windowSec >= 7200
+    ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const niceMax = (v, floor) => {
     const target = Math.max(floor, v);
     const p = 10 ** Math.floor(Math.log10(target));
     return [1, 2, 4, 5, 10].map(m => m * p).find(m => m >= target) || target;
   };
-  const gapMs = () => windowSec <= 300 ? 20000 : windowSec <= 900 ? 75000 : windowSec <= 3600 ? 130000 : 15 * 60 * 1000;
+  // 90s gap for 5m/15m connects 1-minute scheduled-task history smoothly; 15m gap for 24h connects 5m buckets.
+  const gapMs = () => windowSec <= 900 ? 90000 : windowSec <= 3600 ? 150000 : 15 * 60 * 1000;
   const windowMs = () => windowSec * 1000;
 
   function chart(title, value, format, fixedMax, minCeiling) {
@@ -170,42 +173,61 @@ function startCharts(host, rangeHost, fetchMetrics) {
       for (const b of rangeHost.querySelectorAll('button[data-window]')) {
         b.setAttribute('aria-pressed', String(Number(b.dataset.window) === windowSec));
       }
-      fullReload = true;
-      poll(true, true);
+      loadRange();
     });
   }
 
-  async function poll(force, cachedOnly) {
-    if (busy || (document.hidden && !force)) return;
-    busy = true;
+  function mergeSamples(incoming, nowMs) {
+    if (!incoming.length) return;
+    const cutoff = (nowMs || Date.now()) - Math.max(windowSec, 3600) * 1000;
+    const merged = [...samples.filter(s => s.t >= cutoff), ...incoming];
+    const byT = new Map();
+    for (const s of merged) byT.set(s.t, s);
+    samples = [...byT.values()].sort((a, b) => a.t - b.t);
+  }
+
+  // Instant cached history load for initial paint and range switches; never blocked by live polling.
+  async function loadRange() {
+    const seq = ++rangeSeq;
+    const reqWindow = windowSec;
     try {
-      const lastT = !fullReload && samples.length ? samples[samples.length - 1].t : 0;
-      const qs = lastT ? `since=${lastT}` : `window=${windowSec}${cachedOnly ? '&cached=1' : ''}`;
+      const data = await fetchMetrics(`window=${reqWindow}&cached=1`);
+      if (seq !== rangeSeq) return;
+      if (Array.isArray(data.names) && data.names.length) names = data.names;
+      samples = Array.isArray(data.samples) ? data.samples : [];
+      redraw();
+    } catch {
+      // Fall back to next live poll.
+    }
+  }
+
+  // Incremental live poll every 5s; merges into current range and ignores responses from an earlier range.
+  async function pollLive(force) {
+    if (liveBusy || (document.hidden && !force)) return;
+    liveBusy = true;
+    const seq = rangeSeq;
+    const reqWindow = windowSec;
+    try {
+      const lastT = samples.length ? samples[samples.length - 1].t : 0;
+      const qs = lastT ? `since=${lastT}` : `window=${reqWindow}`;
       const data = await fetchMetrics(qs);
+      if (seq !== rangeSeq) return;
       if (Array.isArray(data.names) && data.names.length) names = data.names;
       const incoming = Array.isArray(data.samples) ? data.samples : [];
-      if (fullReload || !lastT) {
-        samples = incoming;
-        fullReload = false;
-      } else if (incoming.length) {
-        const cutoff = (data.now || Date.now()) - Math.max(windowSec, 3600) * 1000;
-        const merged = [...samples.filter(s => s.t >= cutoff), ...incoming];
-        const byT = new Map();
-        for (const s of merged) byT.set(s.t, s);
-        samples = [...byT.values()].sort((a, b) => a.t - b.t);
-      }
+      if (lastT) mergeSamples(incoming, data.now);
+      else samples = incoming;
       redraw();
     } catch {
       // Next poll tries again; a gap shows in the line.
     } finally {
-      busy = false;
+      liveBusy = false;
     }
   }
 
   redraw();
   // Instant initial paint from server-side metrics-history.php, followed by live 5s updates.
-  poll(true, true).then(() => poll(true, false));
-  setInterval(() => poll(false, false), EVERY);
+  loadRange().then(() => pollLive(true));
+  setInterval(() => pollLive(false), EVERY);
 
   return {
     exportCsv() {

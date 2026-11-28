@@ -42,7 +42,7 @@ $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
 <link rel="apple-touch-icon" href="icon.svg">
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=1.1.1">
 </head>
 <body>
 <?php if ($in): ?>
@@ -187,8 +187,8 @@ $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js"></script>
-<script type="module" src="app.js"></script>
+<script src="charts.js?v=1.1.1"></script>
+<script type="module" src="app.js?v=1.1.1"></script>
 <?php else: ?>
 <main class="login">
   <form method="post">
