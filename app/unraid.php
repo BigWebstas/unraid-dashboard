@@ -694,6 +694,55 @@ function system_log_content(array $server, string $path, int $lines = 200): arra
     ]];
 }
 
+/** Probe each server's read-only API capabilities without exposing secrets. */
+function probe_server_scopes(array $servers): array
+{
+    $probes = [
+        'info'          => '{ info { versions { core { unraid } } } }',
+        'array'         => '{ array { state } }',
+        'docker'        => '{ docker { id } }',
+        'vms'           => '{ vms { domains { id } } }',
+        'shares'        => '{ shares { name } }',
+        'notifications' => '{ notifications { overview { unread { total } } } }',
+        'logs'          => '{ logFiles { name } }',
+        'ups'           => '{ upsDevices { id } }',
+        'flash'         => '{ flash { id } }',
+        'plugins'       => '{ plugins { name } }',
+    ];
+    $jobs = [];
+    $out = [];
+    foreach ($servers as $key => $s) {
+        $out[$key] = [
+            'key'           => $key,
+            'name'          => $s['name'],
+            'url'           => $s['url'],
+            'has_api_key'   => !empty($s['api_key']),
+            'protected'     => array_values($s['protected'] ?? []),
+            'protected_vms' => array_values($s['protected_vms'] ?? []),
+            'scopes'        => [],
+        ];
+        if (empty($s['api_key'])) {
+            continue;
+        }
+        foreach ($probes as $scope => $q) {
+            $jobs["$key|$scope"] = [$s, $q, 8];
+        }
+    }
+    foreach (gql_many($jobs) as $job => $r) {
+        [$key, $scope] = explode('|', $job);
+        $err = (string) ($r['error'] ?? '');
+        $status = match (true) {
+            !$r['reachable']                                            => 'offline',
+            $err === ''                                                 => 'ok',
+            str_contains($err, 'Forbidden')                             => 'forbidden',
+            str_contains($err, 'not available') || str_contains($err, 'not found') => 'disabled',
+            default                                                     => 'error',
+        };
+        $out[$key]['scopes'][$scope] = $status;
+    }
+    return array_values($out);
+}
+
 /** VM lifecycle actions with fresh lookup and protected_vms enforcement. */
 function vm_action(array $server, string $id, string $action): array
 {

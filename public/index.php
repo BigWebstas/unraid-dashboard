@@ -61,6 +61,7 @@ $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
   </select>
   <button id="ai-open" type="button" hidden>AI assistant</button>
   <button id="webhook-test" type="button" hidden>Test webhooks</button>
+  <button id="health-open" type="button">Health</button>
   <button id="audit-open" type="button">Audit log</button>
   <button id="theme-toggle" type="button" title="Switch light/dark/system theme">Theme: auto</button>
   <button id="notify-toggle" type="button" hidden>Desktop alerts</button>
@@ -173,8 +174,21 @@ $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
     <div id="ai-ask-body" class="ai-panel" hidden></div>
   </div>
 </dialog>
+<dialog id="health-dialog" class="logs-dialog">
+  <div class="logs-head">
+    <div>
+      <h2>Config &amp; API Scope Health</h2>
+      <span id="health-meta" class="muted"></span>
+    </div>
+    <span class="actions">
+      <button type="button" id="health-refresh" class="small">Refresh</button>
+      <button type="button" id="health-close">Close</button>
+    </span>
+  </div>
+  <div id="health-body" class="cd-body">Loading…</div>
+</dialog>
 <script src="charts.js"></script>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 <?php else: ?>
 <main class="login">
   <form method="post">

@@ -141,6 +141,14 @@ check "alert marked snoozed" "$S2" '"id":"a:disk_temp:cache"'
 check "alert snooze state guarded" "$(head -1 "$T/data/alert-state.php")" '<?php exit; ?>'
 check "alert unsnooze" "$(post "$TOKEN" '{"action":"alert_unsnooze","id":"a:disk_temp:cache"}')" "Alert unsnoozed"
 check "alert unsnooze all" "$(post "$TOKEN" '{"action":"alert_unsnooze_all"}')" "Cleared all snoozed alerts"
+check "maintenance mode start" "$(post "$TOKEN" '{"server":"a","action":"server_maintenance","minutes":120}')" "MOCK: maintenance mode active"
+S_MAINT=$(c "$U/api.php")
+check "maintenance flag on alert" "$S_MAINT" '"in_maintenance":true'
+check "maintenance mode end" "$(post "$TOKEN" '{"server":"a","action":"server_maintenance","minutes":0}')" "MOCK: maintenance mode ended"
+H=$(c "$U/api.php?view=health")
+check "health endpoint data_dir" "$H" '"data_dir_writable":true'
+check "health endpoint scopes" "$H" '"docker":"ok"'
+[[ "$H" != *test-key* && "$H" != *test-gemini-key* && "$H" != *127.0.0.1:8791/webhook* ]] && echo "ok   health leaks no secrets" || { echo "FAIL health leaked secret"; fails=1; }
 check "audit log" "$(cat "$T/data/audit.log.php")" "action=stop server=MOCK container=plex result=ok"
 check "audit log vm" "$(cat "$T/data/audit.log.php")" "action=vm_start server=MOCK vm=win11 result=ok"
 check "audit log parity" "$(cat "$T/data/audit.log.php")" "action=parity_start server=MOCK result=ok"

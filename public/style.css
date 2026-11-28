@@ -13,6 +13,7 @@ button[aria-pressed="true"] { border-color: var(--text); font-weight: 600; }
 button.small { padding: 1px 8px; font-size: 12px; }
 #servers { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); align-items: start; }
 article { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+article.in-maint { border-color: var(--warn); }
 h2 { display: flex; align-items: center; gap: 8px; font-size: 17px; margin: 0 0 12px; }
 h2 a { color: inherit; }
 h2 .muted { margin-left: auto; font-size: 12px; font-weight: normal; }

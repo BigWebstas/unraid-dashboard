@@ -10,10 +10,10 @@ AI-filtered outbound webhooks.
 PHP on IIS, talking to each server's built-in Unraid GraphQL API.
 
 ```
-public/   IIS site root (the only folder that is served; includes PWA manifest + icon)
-app/      code, config.php, data/ (never served)
-tools/    setup-login.php, poll.php (CLI background poller), install-tasks.ps1 (Windows Task Scheduler)
-tests/    bash tests/run.sh   (mock API, no real servers touched)
+public/      IIS site root (index.php, api.php, charts.js, app.js, js/*.js, PWA manifest + icon)
+app/         backend code (lib, unraid, alerts, ai), config.php, data/ (never served)
+tools/       setup-login.php, poll.php (CLI poller & digest), install-tasks.ps1 (Task Scheduler)
+tests/       bash tests/run.sh   (mock API & AI providers, no real servers touched)
 ```
 
 ## Setup
@@ -51,8 +51,11 @@ tests/    bash tests/run.sh   (mock API, no real servers touched)
   (`disk_temp_warn/crit`) vs. SSD/NVMe cache (`cache_temp_warn/crit`) temp thresholds, SMART
   failures, UPS power/battery status, Docker port conflicts, parity errors, dead/unhealthy or
   stopped auto-start containers, crashed VMs, and unread Unraid warnings/alerts into a top
-  banner with 1h/24h snoozing (`app/data/alert-state.php`), optional browser desktop
+  banner with 1h/24h snoozing, per-server maintenance mode (`maint`), optional browser desktop
   notifications, webhook quiet hours (`quiet_hours`), and AI-filtered outbound webhooks.
+- **Health & Observability**: In-app **Config & API Scope Health** modal (`Health`), **Audit
+  log** viewer with JSON export, **Global fleet search** (`/` or `Ctrl+K`), **Fleet summary
+  strip**, installable **PWA**, and Light/Dark/Auto theme toggle.
 - **AI notification triage (optional)**: Configure `ai` in `app/config.php` with
   `'provider' => 'gemini'` or `'claude'`, `'api_key' => '...'`, and an optional `'model'`
   override (defaults: `gemini-2.5-flash` / `claude-sonnet-4-5`). Automatically triages new

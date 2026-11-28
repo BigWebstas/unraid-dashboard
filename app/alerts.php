@@ -178,16 +178,20 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
     return $alerts;
 }
 
-/** Attach snooze metadata to evaluated alerts and return summary counts. */
+/** Attach snooze and per-server maintenance metadata to evaluated alerts. */
 function attach_alert_state(array $alerts): array
 {
     $now = time();
-    $state = read_data_file('alert-state.php', ['snoozed' => [], 'sent' => []]);
+    $state = read_data_file('alert-state.php', ['snoozed' => [], 'maintenance' => [], 'sent' => []]);
     $snoozed = $state['snoozed'] ?? [];
+    $maint = array_filter($state['maintenance'] ?? [], fn($t) => (int) $t > $now);
     $activeCount = 0;
     $snoozedCount = 0;
     foreach ($alerts as &$a) {
-        $until = (int) ($snoozed[$a['id']] ?? 0);
+        $sUntil = (int) ($snoozed[$a['id']] ?? 0);
+        $mUntil = (int) ($maint[$a['server']] ?? 0);
+        $until = max($sUntil, $mUntil);
+        $a['in_maintenance'] = $mUntil > $now;
         if ($until > $now) {
             $a['snoozed_until'] = $until;
             $snoozedCount++;
@@ -197,7 +201,29 @@ function attach_alert_state(array $alerts): array
         }
     }
     unset($a);
-    return ['alerts' => $alerts, 'active_count' => $activeCount, 'snoozed_count' => $snoozedCount];
+    return ['alerts' => $alerts, 'active_count' => $activeCount, 'snoozed_count' => $snoozedCount, 'maintenance' => $maint];
+}
+
+/** Enable or clear per-server maintenance mode (silences all alerts & webhooks for that server). */
+function server_maintenance_action(string $serverKey, string $serverName, int $minutes): array
+{
+    if ($minutes <= 0) {
+        with_data_file('alert-state.php', ['snoozed' => [], 'maintenance' => [], 'sent' => []], function (array &$s) use ($serverKey): void {
+            unset($s['maintenance'][$serverKey]);
+        });
+        audit("action=server_maintenance server=$serverName minutes=0 result=ok");
+        return [200, "$serverName: maintenance mode ended"];
+    }
+    $mins = max(15, min(1440, $minutes));
+    $until = time() + $mins * 60;
+    with_data_file('alert-state.php', ['snoozed' => [], 'maintenance' => [], 'sent' => []], function (array &$s) use ($serverKey, $until): void {
+        $now = time();
+        $s['maintenance'] = array_filter($s['maintenance'] ?? [], fn($t) => (int) $t > $now);
+        $s['maintenance'][$serverKey] = $until;
+    });
+    audit("action=server_maintenance server=$serverName minutes=$mins result=ok");
+    $label = $mins >= 60 ? round($mins / 60, 1) . 'h' : "{$mins}m";
+    return [200, "$serverName: maintenance mode active for $label"];
 }
 
 /** Snooze or unsnooze alerts in app/data/alert-state.php. */
@@ -309,8 +335,9 @@ function dispatch_alert_webhooks(array $alerts, array $cfg, array $serversStatus
     }
     $now = time();
     $cooldown = max(1, (int) ($cfg['cooldown_minutes'] ?? 30)) * 60;
-    $toSend = with_data_file('alert-state.php', ['snoozed' => [], 'sent' => []], function (array &$s) use ($alerts, $now, $cooldown): array {
+    $toSend = with_data_file('alert-state.php', ['snoozed' => [], 'maintenance' => [], 'sent' => []], function (array &$s) use ($alerts, $now, $cooldown): array {
         $s['snoozed'] = array_filter($s['snoozed'] ?? [], fn($t) => (int) $t > $now);
+        $s['maintenance'] = array_filter($s['maintenance'] ?? [], fn($t) => (int) $t > $now);
         $sent = $s['sent'] ?? [];
         $currentIds = array_column($alerts, 'id');
         // Clear resolved alerts so they re-arm immediately if they happen again later.
@@ -321,7 +348,7 @@ function dispatch_alert_webhooks(array $alerts, array $cfg, array $serversStatus
         }
         $batch = [];
         foreach ($alerts as $a) {
-            if (isset($s['snoozed'][$a['id']])) {
+            if (isset($s['snoozed'][$a['id']]) || isset($s['maintenance'][$a['server']])) {
                 continue;
             }
             $prev = $sent[$a['id']] ?? null;

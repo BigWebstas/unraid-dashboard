@@ -96,6 +96,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'container
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    $c = config();
+    $alertsCfg = alert_config();
+    $ai = ai_config();
+    $dataDir = $c['data_dir'] ?? '';
+    header('Content-Type: application/json');
+    echo json_encode([
+        'php_version'       => PHP_VERSION,
+        'os_family'         => PHP_OS_FAMILY,
+        'require_https'     => (bool) ($c['require_https'] ?? true),
+        'idle_minutes'      => (int) ($c['idle_minutes'] ?? 30),
+        'max_hours'         => (int) ($c['max_hours'] ?? 8),
+        'retention_minutes' => (int) ($c['history']['retention_minutes'] ?? 60),
+        'data_dir_writable' => $dataDir !== '' && is_dir($dataDir) && is_writable($dataDir),
+        'ca_bundle_present' => is_file(APP_DIR . '/ca-bundle.crt') || (!empty($c['ca_bundle']) && is_file((string) $c['ca_bundle'])),
+        'alerts'            => [
+            'cpu_warn'           => $alertsCfg['cpu_warn'],
+            'cpu_crit'           => $alertsCfg['cpu_crit'],
+            'mem_warn'           => $alertsCfg['mem_warn'],
+            'mem_crit'           => $alertsCfg['mem_crit'],
+            'disk_temp_warn'     => $alertsCfg['disk_temp_warn'],
+            'disk_temp_crit'     => $alertsCfg['disk_temp_crit'],
+            'cache_temp_warn'    => $alertsCfg['cache_temp_warn'],
+            'cache_temp_crit'    => $alertsCfg['cache_temp_crit'],
+            'array_warn'         => $alertsCfg['array_warn'],
+            'array_crit'         => $alertsCfg['array_crit'],
+            'cooldown_minutes'   => $alertsCfg['cooldown_minutes'],
+            'quiet_hours'        => $alertsCfg['quiet_hours'],
+            'in_quiet_hours'     => in_quiet_hours((string) ($alertsCfg['quiet_hours'] ?? '')),
+            'ai_filter_webhooks' => (bool) $alertsCfg['ai_filter_webhooks'],
+            'webhooks_count'     => count(is_array($alertsCfg['webhooks'] ?? null) ? $alertsCfg['webhooks'] : []),
+        ],
+        'ai'                => [
+            'enabled'     => $ai['enabled'],
+            'auto_triage' => $ai['auto_triage'],
+            'provider'    => $ai['provider'],
+            'model'       => $ai['model'],
+        ],
+        'servers'           => probe_server_scopes($servers),
+    ]);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'audit') {
     $_SESSION['seen'] = time();
     session_write_close();
@@ -119,10 +164,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $alertInfo = attach_alert_state($rawAlerts);
     header('Content-Type: application/json');
     echo json_encode([
-        'time'       => time(),
-        'servers'    => $status,
-        'alerts'     => $alertInfo['alerts'],
-        'ai'         => [
+        'time'        => time(),
+        'servers'     => $status,
+        'alerts'      => $alertInfo['alerts'],
+        'maintenance' => $alertInfo['maintenance'],
+        'ai'          => [
             'enabled'     => $ai['enabled'],
             'auto_triage' => $ai['auto_triage'],
             'provider'    => $ai['provider'],
@@ -269,7 +315,8 @@ if ($action === 'ai_diagnose_logs' || $action === 'ai_diagnose_syslog') {
 }
 
 $noIdActions = ['dismiss_all', 'dismiss_selected', 'docker_start_stopped', 'docker_restart_unhealthy',
-    'docker_remove_dead', 'docker_update_all', 'docker_refresh_digests', 'parity_start', 'parity_start_correct', 'parity_pause', 'parity_resume', 'parity_cancel'];
+    'docker_remove_dead', 'docker_update_all', 'docker_refresh_digests', 'server_maintenance',
+    'parity_start', 'parity_start_correct', 'parity_pause', 'parity_resume', 'parity_cancel'];
 
 if (!isset($servers[$key]) || ($id === '' && !in_array($action, $noIdActions, true))) {
     fail(400, 'Bad request');
@@ -277,6 +324,7 @@ if (!isset($servers[$key]) || ($id === '' && !in_array($action, $noIdActions, tr
 
 set_time_limit(150);
 [$status, $message] = match (true) {
+    $action === 'server_maintenance'                                        => server_maintenance_action($key, $servers[$key]['name'], $minutes),
     in_array($action, ['dismiss', 'dismiss_selected', 'dismiss_all'], true) => notification_action($servers[$key], $action, $id, $ids, $importance),
     $action === 'docker_refresh_digests'                                    => docker_refresh_digests($servers[$key]),
     $action === 'docker_autostart'                                          => container_autostart($servers[$key], $id, (bool) ($in['autoStart'] ?? false)),
