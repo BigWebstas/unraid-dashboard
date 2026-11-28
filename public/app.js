@@ -4,7 +4,14 @@ import { initModals } from './js/modals.js';
 import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js';
 import { serverCard } from './js/cards.js';
 
-const csrf = document.querySelector('meta[name=csrf]').content;
+const csrf = document.querySelector('meta[name=csrf]')?.content || '';
+const isReadOnly = document.body.dataset.readonly === '1';
+// Strip ?token=... from the address bar immediately so it does not linger in browser history.
+if (location.search.includes('token=')) {
+  const u = new URL(location.href);
+  u.searchParams.delete('token');
+  try { history.replaceState(null, '', u.pathname + u.search + u.hash); } catch { /* ignore */ }
+}
 const root = document.getElementById('servers');
 const fleetBox = document.getElementById('fleet');
 const alertsBox = document.getElementById('alerts');
@@ -95,7 +102,7 @@ const sharedCtx = {
 };
 
 async function maybeAutoTriage(servers) {
-  if (!aiInfo.enabled || !aiInfo.auto_triage || autoTriaging) return;
+  if (isReadOnly || !aiInfo.enabled || !aiInfo.auto_triage || autoTriaging) return;
   const now = Date.now();
   const untriaged = [];
   for (const s of servers || []) {
@@ -139,8 +146,8 @@ async function load(afterAction, opts = {}) {
     if (data.thresholds) thresholds = data.thresholds;
     if (data.ai) aiInfo = data.ai;
     maintenance = data.maintenance && typeof data.maintenance === 'object' ? data.maintenance : {};
-    if (aiOpenBtn) aiOpenBtn.hidden = !aiInfo.enabled;
-    if (webhookTestBtn) webhookTestBtn.hidden = !(data.webhooks > 0);
+    if (aiOpenBtn) aiOpenBtn.hidden = !aiInfo.enabled || isReadOnly;
+    if (webhookTestBtn) webhookTestBtn.hidden = !(data.webhooks > 0) || isReadOnly;
     const alerts = Array.isArray(data.alerts) ? data.alerts : [];
     lastServers = data.servers || [];
     lastAlerts = alerts;

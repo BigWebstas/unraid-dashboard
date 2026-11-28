@@ -51,6 +51,18 @@ return [
         'auto_triage' => true, // automatically triage new unread notifications on load and poll
     ],
 
+    // Optional token authentication for embedding inside an iframe (e.g. Home Assistant).
+    // Generate a 64-char token with: php tools/setup-embed.php
+    // Never commit the real token. Leave empty to disable token auth and keep framing blocked.
+    'embed' => [
+        'token'           => '',    // >= 32 random characters; passed via ?token=... on index.php
+        'read_only'       => false, // true blocks all POST actions (kiosk/view-only iframe)
+        'frame_ancestors' => [
+            // 'https://ha.webstas.net',
+            // 'http://192.168.1.10:8123',
+        ],
+    ],
+
     // One API key per server (Unraid: Settings > Management Access > API Keys).
     // 'protected' containers and 'protected_vms' can be viewed but never controlled from the page.
     'servers' => [

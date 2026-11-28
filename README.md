@@ -58,6 +58,13 @@ tests/       bash tests/run.sh   (mock API & AI providers, no real servers touch
 - **Health & Observability**: In-app **Config & API Scope Health** modal (`Health`), **Audit
   log** viewer with JSON export, **Global fleet search** (`/` or `Ctrl+K`), **Fleet summary
   strip**, installable **PWA**, and Light/Dark/Auto theme toggle.
+- **Home Assistant iframe embed (optional)**: Run
+  `php tools/setup-embed.php https://ha.webstas.net` (add `--read-only` for a kiosk/view-only
+  iframe) to generate a 64-character token and whitelist your Home Assistant origin in CSP
+  `frame-ancestors`. Add a Home Assistant Webpage card or `panel_iframe` pointing to
+  `https://unraid.webstas.net/?token=YOUR_TOKEN`. Token auth uses the `X-Auth-Token` header
+  (no cross-site cookies required, works in Safari/Chrome/HA mobile apps) and strips `?token=`
+  from the URL bar immediately after load.
 - **AI notification triage (optional)**: Configure `ai` in `app/config.php` with
   `'provider' => 'gemini'` or `'claude'`, `'api_key' => '...'`, and an optional `'model'`
   override (defaults: `gemini-2.5-flash` / `claude-sonnet-4-5`). Automatically triages new

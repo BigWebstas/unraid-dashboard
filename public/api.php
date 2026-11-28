@@ -7,9 +7,16 @@ require APP_DIR . '/alerts.php';
 require APP_DIR . '/ai.php';
 boot();
 
-if (!logged_in()) {
+$tokenAuth = check_embed_token(false);
+$viaToken = $tokenAuth === true;
+if ($tokenAuth === false) {
+    fail(401, 'Invalid token');
+}
+if (!$viaToken && !logged_in()) {
     fail(401, 'Signed out');
 }
+$embedCfg = embed_config();
+$readOnly = $viaToken && $embedCfg['read_only'];
 $servers = config()['servers'];
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'metrics') {
@@ -140,6 +147,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
             'provider'    => $ai['provider'],
             'model'       => $ai['model'],
         ],
+        'embed'             => [
+            'enabled'         => $embedCfg['enabled'],
+            'read_only'       => $embedCfg['read_only'],
+            'frame_ancestors' => $embedCfg['frame_ancestors'],
+        ],
         'servers'           => probe_server_scopes($servers),
     ]);
     exit;
@@ -184,6 +196,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     echo json_encode([
         'time'        => $snap['time'],
         'cached'      => $snap['cached'],
+        'read_only'   => $readOnly,
         'servers'     => $status,
         'alerts'      => $alertInfo['alerts'],
         'maintenance' => $alertInfo['maintenance'],
@@ -207,8 +220,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     fail(405, 'Method not allowed');
 }
-if (!csrf_ok($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null)) {
+// Token auth uses an explicit header (immune to CSRF); cookie sessions require X-CSRF-Token.
+if (!$viaToken && !csrf_ok($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null)) {
     fail(403, 'Bad token');
+}
+if ($readOnly) {
+    fail(403, 'Read-only embed token');
 }
 $in = json_decode((string) file_get_contents('php://input'), true);
 $key = is_array($in) && is_string($in['server'] ?? null) ? $in['server'] : '';
@@ -218,7 +235,7 @@ $ids = is_array($in) && is_array($in['ids'] ?? null) ? $in['ids'] : [];
 $importance = is_array($in) && is_string($in['importance'] ?? null) ? $in['importance'] : null;
 $minutes = is_array($in) && is_numeric($in['minutes'] ?? null) ? (int) $in['minutes'] : 60;
 // Background auto-triage never extends the idle session timeout.
-if (!($action === 'ai_triage' && is_array($in) && !empty($in['auto']))) {
+if (!$viaToken && !($action === 'ai_triage' && is_array($in) && !empty($in['auto']))) {
     $_SESSION['seen'] = time();
 }
 session_write_close();

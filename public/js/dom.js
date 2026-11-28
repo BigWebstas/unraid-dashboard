@@ -98,9 +98,16 @@ export function downloadFile(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function request(url, options) {
-  const r = await fetch(url, options);
-  if (r.status === 401) { location.reload(); throw new Error('Signed out'); }
+const embedToken = document.querySelector('meta[name=auth-token]')?.content || '';
+
+export async function request(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (embedToken) headers.set('X-Auth-Token', embedToken);
+  const r = await fetch(url, { ...options, headers });
+  if (r.status === 401) {
+    if (!embedToken) location.reload();
+    throw new Error(embedToken ? 'Invalid embed token' : 'Signed out');
+  }
   const body = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok) throw new Error(body.error);
   return body;

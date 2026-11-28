@@ -25,6 +25,11 @@ cat >"$T/config.php" <<EOF
         'model'=>'gemini-2.5-flash',
         'base_url'=>'http://127.0.0.1:8791/gemini',
     ],
+    'embed'=>[
+        'token'=>'0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        'read_only'=>false,
+        'frame_ancestors'=>['https://ha.example.com'],
+    ],
     'servers'=>[
         'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
         'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
@@ -150,7 +155,21 @@ check "maintenance mode end" "$(post "$TOKEN" '{"server":"a","action":"server_ma
 H=$(c "$U/api.php?view=health")
 check "health endpoint data_dir" "$H" '"data_dir_writable":true'
 check "health endpoint scopes" "$H" '"docker":"ok"'
-[[ "$H" != *test-key* && "$H" != *test-gemini-key* && "$H" != *127.0.0.1:8791/webhook* ]] && echo "ok   health leaks no secrets" || { echo "FAIL health leaked secret"; fails=1; }
+[[ "$H" != *test-key* && "$H" != *test-gemini-key* && "$H" != *127.0.0.1:8791/webhook* && "$H" != *0123456789abcdef0123456789abcdef* ]] && echo "ok   health leaks no secrets" || { echo "FAIL health leaked secret"; fails=1; }
+EMB_TOK=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+EMB_HDR=$(curl -sD - "$U/?token=$EMB_TOK")
+check "embed csp frame-ancestors" "$EMB_HDR" "frame-ancestors 'self' https://ha.example.com"
+check "embed index renders dashboard" "$EMB_HDR" 'meta name="auth-token"'
+check "embed api via X-Auth-Token" "$(curl -s -H "X-Auth-Token: $EMB_TOK" "$U/api.php?cached=1")" '"servers":['
+check "embed api via Bearer" "$(curl -s -H "Authorization: Bearer $EMB_TOK" "$U/api.php?cached=1")" '"servers":['
+check "embed post allowed" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","id":"a:3","action":"stop"}' $U/api.php)" "plex: stop done"
+check "embed bad token refused" "$(curl -s -H "X-Auth-Token: wrongtokenwrongtokenwrongtokenwrong" "$U/api.php")" "Invalid token"
+sed -i "s|'read_only'=>false|'read_only'=>true|" "$T/config.php"
+sleep 3
+check "embed read_only blocks post" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","id":"a:3","action":"stop"}' $U/api.php)" "Read-only embed token"
+check "embed read_only allows get" "$(curl -s -H "X-Auth-Token: $EMB_TOK" "$U/api.php?cached=1")" '"read_only":true'
+sed -i "s|'read_only'=>true|'read_only'=>false|" "$T/config.php"
+sleep 3
 check "audit log" "$(cat "$T/data/audit.log.php")" "action=stop server=MOCK container=plex result=ok"
 check "audit log vm" "$(cat "$T/data/audit.log.php")" "action=vm_start server=MOCK vm=win11 result=ok"
 check "audit log parity" "$(cat "$T/data/audit.log.php")" "action=parity_start server=MOCK result=ok"

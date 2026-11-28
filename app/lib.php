@@ -27,6 +27,76 @@ function is_https(): bool
     return !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off';
 }
 
+function embed_config(): array
+{
+    $user = config()['embed'] ?? [];
+    $user = is_array($user) ? $user : [];
+    $token = trim((string) ($user['token'] ?? ''));
+    $rawAncestors = is_array($user['frame_ancestors'] ?? null) ? $user['frame_ancestors'] : [];
+    $ancestors = [];
+    foreach ($rawAncestors as $origin) {
+        if (is_string($origin) && preg_match('#^https?://[a-zA-Z0-9._-]+(?::\d{1,5})?$#', trim($origin))) {
+            $ancestors[] = trim($origin);
+        }
+    }
+    return [
+        'token'           => $token,
+        // Require a strong token (>= 32 chars) to enable token-based iframe auth.
+        'enabled'         => strlen($token) >= 32,
+        'read_only'       => (bool) ($user['read_only'] ?? false),
+        'frame_ancestors' => array_values(array_unique($ancestors)),
+    ];
+}
+
+/** Extract token from X-Auth-Token header, Authorization: Bearer header, or (for index.php GET) ?token=. */
+function request_embed_token(bool $allowQuery = false): string
+{
+    $hdr = trim((string) ($_SERVER['HTTP_X_AUTH_TOKEN'] ?? ''));
+    if ($hdr !== '') {
+        return $hdr;
+    }
+    $auth = trim((string) ($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? ''));
+    if (preg_match('/^Bearer\s+(\S+)$/i', $auth, $m)) {
+        return $m[1];
+    }
+    if ($allowQuery && $_SERVER['REQUEST_METHOD'] === 'GET' && is_string($_GET['token'] ?? null)) {
+        return trim($_GET['token']);
+    }
+    return '';
+}
+
+/**
+ * Validate a presented embed token with constant-time comparison and the shared lockout state.
+ * Returns null if no token was presented, true if valid, false if invalid/locked.
+ */
+function check_embed_token(bool $allowQuery = false): ?bool
+{
+    $presented = request_embed_token($allowQuery);
+    if ($presented === '') {
+        return null;
+    }
+    $emb = embed_config();
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '-';
+    $status = with_state(function (array &$s) use ($emb, $presented, $ip): string {
+        $now = time();
+        $s['fails'] = array_values(array_filter($s['fails'], fn($f) => $now - $f[0] < 900));
+        $mine = count(array_filter($s['fails'], fn($f) => $f[1] === $ip));
+        if ($mine >= 5 || count($s['fails']) >= 30) {
+            return 'locked';
+        }
+        if ($emb['enabled'] && hash_equals($emb['token'], $presented)) {
+            return 'ok';
+        }
+        $s['fails'][] = [$now, $ip];
+        return 'bad';
+    });
+    if ($status !== 'ok') {
+        audit("embed_auth $status");
+        return false;
+    }
+    return true;
+}
+
 /** Security headers, HTTPS enforcement and a hardened session. Call first in every entry point. */
 function boot(): void
 {
@@ -36,9 +106,14 @@ function boot(): void
     if ($secure && !is_https()) {
         fail(403, 'HTTPS required');
     }
-    header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    $emb = embed_config();
+    $ancestors = $emb['frame_ancestors'];
+    $framePolicy = $ancestors ? "frame-ancestors 'self' " . implode(' ', $ancestors) : "frame-ancestors 'none'";
+    header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; form-action 'self'; $framePolicy; base-uri 'none'");
     header('X-Content-Type-Options: nosniff');
-    header('X-Frame-Options: DENY');
+    if (!$ancestors) {
+        header('X-Frame-Options: DENY');
+    }
     header('Referrer-Policy: no-referrer');
     header('Cache-Control: no-store');
     header('X-Robots-Tag: noindex, nofollow');

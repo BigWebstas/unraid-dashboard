@@ -480,6 +480,7 @@ export function initModals(ctx) {
         { cells: ['Array / Webhook cooldown', `Array ${a.array_warn}% / ${a.array_crit}% · Cooldown ${a.cooldown_minutes}m`] },
         { cells: ['Webhooks / Quiet hours', `${a.webhooks_count} configured · quiet ${a.quiet_hours || 'off'}${a.in_quiet_hours ? ' (active now)' : ''} · AI filter ${a.ai_filter_webhooks ? 'on' : 'off'}`] },
         { cells: ['AI triage & assistant', h.ai?.enabled ? `${h.ai.provider} (${h.ai.model}) · auto-triage ${h.ai.auto_triage ? 'on' : 'off'}` : 'disabled'] },
+        { cells: ['Iframe token auth', h.embed?.enabled ? `enabled (${h.embed.read_only ? 'read-only' : 'full control'}) · origins: ${(h.embed.frame_ancestors || []).join(', ') || 'none (framing blocked)'}` : 'disabled'] },
       ]);
 
       const scopeNames = ['info', 'array', 'docker', 'vms', 'shares', 'notifications', 'logs', 'ups', 'flash', 'plugins'];

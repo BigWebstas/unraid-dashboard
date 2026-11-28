@@ -4,6 +4,8 @@
 :root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+body.embed { padding: 10px; }
+body.embed header { margin-bottom: 10px; }
 header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
 h1 { font-size: 20px; margin: 0; }
 #updated { margin-left: auto; color: var(--muted); }

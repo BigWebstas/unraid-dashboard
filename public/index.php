@@ -5,7 +5,12 @@ require APP_DIR . '/lib.php';
 boot();
 
 $error = null;
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+$tokenAuth = check_embed_token(true);
+$viaToken = $tokenAuth === true;
+if ($tokenAuth === false) {
+    $error = 'Invalid embed token.';
+}
+if (!$viaToken && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!csrf_ok($_POST['csrf'] ?? null)) {
         $error = 'The page expired. Try again.';
     } elseif (isset($_POST['logout'])) {
@@ -25,8 +30,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
-$in = logged_in();
+$in = $viaToken || logged_in();
 $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
+$embedTokenAttr = $viaToken ? htmlspecialchars(request_embed_token(true), ENT_QUOTES) : '';
+$readOnly = $viaToken && embed_config()['read_only'];
+$embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 ?>
 <!doctype html>
 <html lang="en">
@@ -41,10 +49,11 @@ $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
+<?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.1.1">
+<link rel="stylesheet" href="style.css?v=1.1.2">
 </head>
-<body>
+<body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
 <header>
   <h1>Unraid servers</h1>
@@ -66,7 +75,7 @@ $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
   <button id="theme-toggle" type="button" title="Switch light/dark/system theme">Theme: auto</button>
   <button id="notify-toggle" type="button" hidden>Desktop alerts</button>
   <button id="refresh" type="button">Refresh</button>
-  <form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="logout" value="1">Sign out</button></form>
+  <?php if (!$viaToken): ?><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="logout" value="1">Sign out</button></form><?php endif ?>
 </header>
 <p id="message" role="status" hidden></p>
 <section id="fleet" class="fleet-strip" aria-label="Fleet summary" hidden></section>
@@ -187,8 +196,8 @@ $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.1.1"></script>
-<script type="module" src="app.js?v=1.1.1"></script>
+<script src="charts.js?v=1.1.2"></script>
+<script type="module" src="app.js?v=1.1.2"></script>
 <?php else: ?>
 <main class="login">
   <form method="post">
