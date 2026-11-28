@@ -17,8 +17,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'metrics')
     session_write_close();
     $window = (int) ($_GET['window'] ?? 300);
     $since = (int) ($_GET['since'] ?? 0);
+    $cachedOnly = ($_GET['cached'] ?? '') === '1';
     header('Content-Type: application/json');
-    echo json_encode(record_and_fetch_metrics($servers, $window, $since));
+    echo json_encode(record_and_fetch_metrics($servers, $window, $since, true, $cachedOnly));
     exit;
 }
 
@@ -99,6 +100,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'container
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') {
     $_SESSION['seen'] = time();
     session_write_close();
+    with_data_file('slow-cache.php', ['servers' => []], function (array &$c): void {
+        $c['servers'] = [];
+    });
     $c = config();
     $alertsCfg = alert_config();
     $ai = ai_config();
@@ -156,15 +160,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $_SESSION['seen'] = time();
     }
     session_write_close();
+    $cachedOnly = ($_GET['cached'] ?? '') === '1';
+    $force = ($_GET['force'] ?? '') === '1';
+    $refreshSlow = ($_GET['refresh_slow'] ?? '') === '1';
     $ai = ai_config();
-    $status = attach_cached_triage(status_all($servers), $ai);
+    $snap = status_all_cached($servers, $cachedOnly, $force, $refreshSlow);
+    $status = attach_cached_triage($snap['servers'], $ai);
     $cfg = alert_config();
     $rawAlerts = evaluate_alerts($status, $cfg);
-    dispatch_alert_webhooks($rawAlerts, $cfg, $status);
+    if (!$snap['cached']) {
+        dispatch_alert_webhooks($rawAlerts, $cfg, $status);
+    }
     $alertInfo = attach_alert_state($rawAlerts);
     header('Content-Type: application/json');
     echo json_encode([
-        'time'        => time(),
+        'time'        => $snap['time'],
+        'cached'      => $snap['cached'],
         'servers'     => $status,
         'alerts'      => $alertInfo['alerts'],
         'maintenance' => $alertInfo['maintenance'],
@@ -225,6 +236,7 @@ if ($action === 'dismiss_all_servers') {
     if ($status !== 200) {
         fail($status, $message);
     }
+    invalidate_status_cache();
     header('Content-Type: application/json');
     echo json_encode(['message' => $message]);
     exit;
@@ -336,5 +348,6 @@ set_time_limit(150);
 if ($status !== 200) {
     fail($status, $message);
 }
+invalidate_status_cache();
 header('Content-Type: application/json');
 echo json_encode(['message' => $message]);

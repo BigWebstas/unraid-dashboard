@@ -156,10 +156,18 @@ check "audit log parity" "$(cat "$T/data/audit.log.php")" "action=parity_start s
 M2=$(c "$U/api.php?view=metrics&window=3600")
 check "metrics cpu" "$M2" '"cpu":23.4'
 check "metrics mem" "$M2" '"mem":61.2'
-check "metrics temps" "$M2" '"cpu_temp":68.5,"disk_temp":48'
+check "metrics temps" "$M2" '"cpu_temp":68.5,"disk_temp":58'
 check "uplinks only" "$M2" '"rx":2000,"tx":1000'
 check "history samples returned" "$M2" '"samples":[{'
 check "history file guarded" "$(head -1 "$T/data/metrics-history.php")" '<?php exit; ?>'
+check "slow cache guarded" "$(head -1 "$T/data/slow-cache.php")" '<?php exit; ?>'
+check "status cache guarded" "$(head -1 "$T/data/status-cache.php")" '<?php exit; ?>'
+check "temp cache guarded" "$(head -1 "$T/data/temp-cache.php")" '<?php exit; ?>'
+c "$U/api.php?force=1" >/dev/null
+SCACHED=$(c "$U/api.php?cached=1")
+check "instant cached status" "$SCACHED" '"cached":true'
+MCACHED=$(c "$U/api.php?view=metrics&window=3600&cached=1")
+check "instant cached metrics" "$MCACHED" '"samples":[{'
 check "history 24h coarse stored" "$(cat "$T/data/metrics-history.php")" '"coarse":[{'
 M24=$(c "$U/api.php?view=metrics&window=86400")
 check "metrics 24h window" "$M24" '"samples":[{'

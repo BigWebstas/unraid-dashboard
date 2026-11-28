@@ -128,29 +128,88 @@ function extract_temps(array $sensors): array
     ];
 }
 
-/** CPU, memory, temperatures and cumulative network counters, for the graphs. */
-function metrics_all(array $servers): array
+// Slow or optional sections cached for 10 minutes in app/data/slow-cache.php so SMART scans
+// and forbidden optional scopes never block 30-second dashboard refreshes.
+const SLOW_SECTIONS = ['disks', 'parity_history', 'flash', 'plugins', 'ups'];
+const SLOW_CACHE_TTL = 600;
+const CPU_TEMP_TTL = 60;
+
+/** CPU, memory, fast disk temps (from array), 60s-cached CPU temp, and uplink network counters. */
+function metrics_all(array $servers, bool $refreshCpuTemp = false): array
 {
-    $query = '{ metrics { cpu { percentTotal } memory { percentTotal } temperature { sensors { type current { value unit } } } network { name bytesReceived bytesSent lastUpdated } } }';
+    $fastQuery = '{ metrics { cpu { percentTotal } memory { percentTotal } network { name bytesReceived bytesSent lastUpdated } } }';
+    $diskTempQuery = '{ array { parities { temp } disks { temp } caches { temp } } }';
+    $cpuTempQuery = '{ metrics { temperature { sensors { type current { value unit } } } } }';
+
+    $now = time();
+    $tempCache = read_data_file('temp-cache.php', ['servers' => []]);
+    $cachedTemps = is_array($tempCache['servers'] ?? null) ? $tempCache['servers'] : [];
+
     $jobs = [];
+    $queriedTemp = [];
     foreach ($servers as $key => $server) {
-        if (!empty($server['api_key'])) {
-            $jobs[$key] = [$server, $query, 8]; // listing many interfaces can take seconds
+        if (empty($server['api_key'])) {
+            continue;
+        }
+        $jobs["$key|fast"] = [$server, $fastQuery, 8];
+        $jobs["$key|disk"] = [$server, $diskTempQuery, 6];
+        $age = $now - (int) ($cachedTemps[$key]['at'] ?? 0);
+        if ($refreshCpuTemp || $age >= CPU_TEMP_TTL) {
+            $jobs["$key|temp"] = [$server, $cpuTempQuery, 12];
+            $queriedTemp[$key] = true;
         }
     }
     $results = gql_many($jobs);
+
+    $newTempEntries = [];
     $out = [];
     foreach ($servers as $key => $server) {
-        $m = $results[$key]['data']['metrics'] ?? null;
+        $m = $results["$key|fast"]['data']['metrics'] ?? null;
         $net = uplinks($server, $m['network'] ?? []);
-        $temps = extract_temps($m['temperature']['sensors'] ?? []);
+
+        // Fast disk/NVMe max temp directly from array (~50ms vs ~7,900ms for sensors).
+        $diskTemp = null;
+        $a = $results["$key|disk"]['data']['array'] ?? null;
+        if (is_array($a)) {
+            foreach (array_merge($a['parities'] ?? [], $a['disks'] ?? [], $a['caches'] ?? []) as $dk) {
+                if (is_numeric($dk['temp'] ?? null)) {
+                    $t = (float) $dk['temp'];
+                    $diskTemp = $diskTemp === null ? $t : max($diskTemp, $t);
+                }
+            }
+            if ($diskTemp !== null) {
+                $diskTemp = round($diskTemp, 1);
+            }
+        }
+
+        // CPU temp from 60s-cached metrics.temperature (also fallback for disk_temp if array gave none).
+        $prevCpuTemp = $cachedTemps[$key]['cpu_temp'] ?? null;
+        $prevAt = (int) ($cachedTemps[$key]['at'] ?? 0);
+        $cpuTemp = $prevCpuTemp;
+        if (!empty($queriedTemp[$key])) {
+            $sensors = $results["$key|temp"]['data']['metrics']['temperature']['sensors'] ?? null;
+            $freshCpu = null;
+            if (is_array($sensors)) {
+                $extracted = extract_temps($sensors);
+                if ($extracted['cpu_temp'] !== null) {
+                    $freshCpu = $extracted['cpu_temp'];
+                }
+                if ($diskTemp === null && $extracted['disk_temp'] !== null) {
+                    $diskTemp = $extracted['disk_temp'];
+                }
+            }
+            // Keep previous non-null reading for up to 5m if lm-sensors hiccups under high load.
+            $cpuTemp = $freshCpu ?? (($prevCpuTemp !== null && ($now - $prevAt) < 300) ? $prevCpuTemp : null);
+            $newTempEntries[$key] = ['at' => $now, 'cpu_temp' => $cpuTemp];
+        }
+
         $out[] = [
             'key'       => $key,
             'name'      => $server['name'],
             'cpu'       => isset($m['cpu']['percentTotal']) ? round((float) $m['cpu']['percentTotal'], 1) : null,
             'mem'       => isset($m['memory']['percentTotal']) ? round((float) $m['memory']['percentTotal'], 1) : null,
-            'cpu_temp'  => $temps['cpu_temp'],
-            'disk_temp' => $temps['disk_temp'],
+            'cpu_temp'  => $cpuTemp,
+            'disk_temp' => $diskTemp,
             'net'       => $net ? [
                 'rx'         => array_sum(array_map(fn($n) => (float) $n['bytesReceived'], $net)),
                 'tx'         => array_sum(array_map(fn($n) => (float) $n['bytesSent'], $net)),
@@ -159,112 +218,129 @@ function metrics_all(array $servers): array
             ] : null,
         ];
     }
+
+    if ($newTempEntries) {
+        with_data_file('temp-cache.php', ['servers' => []], function (array &$c) use ($newTempEntries): void {
+            $c['servers'] = array_merge($c['servers'] ?? [], $newTempEntries);
+        });
+    }
+
     return $out;
 }
 
 /**
- * Poll live metrics, compute server-side network rates, append to app/data/metrics-history.php
- * (fine ring buffer up to 60m + 5-minute downsampled buckets up to 24h), and return requested window.
+ * Poll live metrics (unless $cachedOnly or a fresh sample was recorded < 4s ago), compute
+ * server-side network rates, append to app/data/metrics-history.php (60m fine + 24h coarse),
+ * and return history for the requested window.
  */
-function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sinceMs = 0, bool $pollLive = true): array
+function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sinceMs = 0, bool $pollLive = true, bool $cachedOnly = false): array
 {
     $fineSec = max(300, (int) (config()['history']['retention_minutes'] ?? 60) * 60);
     $coarseSec = 24 * 3600;
     $windowSec = max(60, min($coarseSec, $windowSec));
-    $live = $pollLive ? metrics_all($servers) : null;
     $nowMs = (int) round(microtime(true) * 1000);
 
-    $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec): array {
-        $h['names'] = array_values(array_map(fn($k, $s) => [$k, $s['name']], array_keys($servers), $servers));
-        $prevNet = $h['prev_net'] ?? [];
-        $samples = $h['samples'] ?? [];
-        $coarse = $h['coarse'] ?? [];
+    // Fast path: serve straight from metrics-history.php when cached-only or freshly polled (< 3.5s).
+    $existing = read_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []]);
+    $existingSamples = $existing['samples'] ?? [];
+    $lastExistingT = $existingSamples ? (int) $existingSamples[count($existingSamples) - 1]['t'] : 0;
+    if ($cachedOnly || ($pollLive && $lastExistingT > 0 && ($nowMs - $lastExistingT) < 3500)) {
+        $pollLive = false;
+    }
 
-        if ($live !== null) {
-            $last = $samples ? $samples[count($samples) - 1] : null;
-            $v = [];
-            foreach ($live as $s) {
-                $k = $s['key'];
-                $rx = null;
-                $tx = null;
-                $net = $s['net'];
-                if ($net && !empty($net['at'])) {
-                    try {
-                        $atMs = (int) round((float) (new DateTimeImmutable((string) $net['at']))->format('U.u') * 1000);
-                    } catch (Throwable) {
-                        $atMs = $nowMs;
-                    }
-                    $old = $prevNet[$k] ?? null;
-                    if ($old && isset($old['at'], $old['rx'], $old['tx'])) {
-                        $dt = ($atMs - (int) $old['at']) / 1000.0;
-                        // Allow up to 120s gap so 1-minute CLI cron polls compute valid rates too.
-                        if ($dt > 0 && $dt <= 125 && $net['rx'] >= $old['rx'] && $net['tx'] >= $old['tx']) {
-                            $rx = round(($net['rx'] - $old['rx']) / $dt, 1);
-                            $tx = round(($net['tx'] - $old['tx']) / $dt, 1);
+    $live = $pollLive ? metrics_all($servers) : null;
+    if ($live === null && !empty($existing['names'])) {
+        $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? []];
+    } else {
+        $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec): array {
+            $h['names'] = array_values(array_map(fn($k, $s) => [$k, $s['name']], array_keys($servers), $servers));
+            $prevNet = $h['prev_net'] ?? [];
+            $samples = $h['samples'] ?? [];
+            $coarse = $h['coarse'] ?? [];
+
+            if ($live !== null) {
+                $last = $samples ? $samples[count($samples) - 1] : null;
+                $v = [];
+                foreach ($live as $s) {
+                    $k = $s['key'];
+                    $rx = null;
+                    $tx = null;
+                    $net = $s['net'];
+                    if ($net && !empty($net['at'])) {
+                        try {
+                            $atMs = (int) round((float) (new DateTimeImmutable((string) $net['at']))->format('U.u') * 1000);
+                        } catch (Throwable) {
+                            $atMs = $nowMs;
                         }
-                    }
-                    $prevNet[$k] = ['rx' => $net['rx'], 'tx' => $net['tx'], 'at' => $atMs];
-                } else {
-                    unset($prevNet[$k]);
-                }
-                $v[$k] = [
-                    'cpu'       => $s['cpu'],
-                    'mem'       => $s['mem'],
-                    'cpu_temp'  => $s['cpu_temp'],
-                    'disk_temp' => $s['disk_temp'],
-                    'rx'        => $rx,
-                    'tx'        => $tx,
-                ];
-            }
-            $h['prev_net'] = $prevNet;
-            // Throttle writes if multiple browser tabs poll within 3 seconds of each other.
-            if (!$last || ($nowMs - (int) $last['t']) >= 3500) {
-                $samples[] = ['t' => $nowMs, 'v' => $v];
-                // Update 5-minute downsampled bucket for 24h view.
-                $bucketMs = intdiv($nowMs, 300000) * 300000;
-                $cIdx = count($coarse) - 1;
-                if ($cIdx >= 0 && (int) ($coarse[$cIdx]['b'] ?? 0) === $bucketMs) {
-                    $b =& $coarse[$cIdx];
-                    $n = (int) ($b['n'] ?? 1) + 1;
-                    $b['t'] = $nowMs;
-                    $b['n'] = $n;
-                    foreach ($v as $sk => $sv) {
-                        $cur = $b['v'][$sk] ?? [];
-                        foreach (['cpu', 'mem', 'rx', 'tx'] as $avgKey) {
-                            if ($sv[$avgKey] !== null) {
-                                $cur[$avgKey] = isset($cur[$avgKey])
-                                    ? round((($cur[$avgKey] * ($n - 1)) + $sv[$avgKey]) / $n, 1)
-                                    : $sv[$avgKey];
+                        $old = $prevNet[$k] ?? null;
+                        if ($old && isset($old['at'], $old['rx'], $old['tx'])) {
+                            $dt = ($atMs - (int) $old['at']) / 1000.0;
+                            if ($dt > 0 && $dt <= 125 && $net['rx'] >= $old['rx'] && $net['tx'] >= $old['tx']) {
+                                $rx = round(($net['rx'] - $old['rx']) / $dt, 1);
+                                $tx = round(($net['tx'] - $old['tx']) / $dt, 1);
                             }
                         }
-                        foreach (['cpu_temp', 'disk_temp'] as $maxKey) {
-                            if ($sv[$maxKey] !== null) {
-                                $cur[$maxKey] = isset($cur[$maxKey]) ? max($cur[$maxKey], $sv[$maxKey]) : $sv[$maxKey];
-                            }
-                        }
-                        $b['v'][$sk] = $cur;
+                        $prevNet[$k] = ['rx' => $net['rx'], 'tx' => $net['tx'], 'at' => $atMs];
+                    } else {
+                        unset($prevNet[$k]);
                     }
-                    unset($b);
-                } else {
-                    $coarse[] = ['b' => $bucketMs, 't' => $nowMs, 'n' => 1, 'v' => $v];
+                    $v[$k] = [
+                        'cpu'       => $s['cpu'],
+                        'mem'       => $s['mem'],
+                        'cpu_temp'  => $s['cpu_temp'],
+                        'disk_temp' => $s['disk_temp'],
+                        'rx'        => $rx,
+                        'tx'        => $tx,
+                    ];
+                }
+                $h['prev_net'] = $prevNet;
+                if (!$last || ($nowMs - (int) $last['t']) >= 3500) {
+                    $samples[] = ['t' => $nowMs, 'v' => $v];
+                    $bucketMs = intdiv($nowMs, 300000) * 300000;
+                    $cIdx = count($coarse) - 1;
+                    if ($cIdx >= 0 && (int) ($coarse[$cIdx]['b'] ?? 0) === $bucketMs) {
+                        $b =& $coarse[$cIdx];
+                        $n = (int) ($b['n'] ?? 1) + 1;
+                        $b['t'] = $nowMs;
+                        $b['n'] = $n;
+                        foreach ($v as $sk => $sv) {
+                            $cur = $b['v'][$sk] ?? [];
+                            foreach (['cpu', 'mem', 'rx', 'tx'] as $avgKey) {
+                                if ($sv[$avgKey] !== null) {
+                                    $cur[$avgKey] = isset($cur[$avgKey])
+                                        ? round((($cur[$avgKey] * ($n - 1)) + $sv[$avgKey]) / $n, 1)
+                                        : $sv[$avgKey];
+                                }
+                            }
+                            foreach (['cpu_temp', 'disk_temp'] as $maxKey) {
+                                if ($sv[$maxKey] !== null) {
+                                    $cur[$maxKey] = isset($cur[$maxKey]) ? max($cur[$maxKey], $sv[$maxKey]) : $sv[$maxKey];
+                                }
+                            }
+                            $b['v'][$sk] = $cur;
+                        }
+                        unset($b);
+                    } else {
+                        $coarse[] = ['b' => $bucketMs, 't' => $nowMs, 'n' => 1, 'v' => $v];
+                    }
                 }
             }
-        }
 
-        $fineCutoff = $nowMs - $fineSec * 1000;
-        $samples = array_values(array_filter($samples, fn($x) => (int) ($x['t'] ?? 0) >= $fineCutoff));
-        if (count($samples) > 1000) {
-            $samples = array_slice($samples, -1000);
-        }
-        $coarseCutoff = $nowMs - $coarseSec * 1000;
-        $coarse = array_values(array_filter($coarse, fn($x) => (int) ($x['t'] ?? 0) >= $coarseCutoff));
-        if (count($coarse) > 320) {
-            $coarse = array_slice($coarse, -320);
-        }
-        $h['samples'] = $samples;
-        $h['coarse'] = $coarse;
-        return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse];
-    });
+            $fineCutoff = $nowMs - $fineSec * 1000;
+            $samples = array_values(array_filter($samples, fn($x) => (int) ($x['t'] ?? 0) >= $fineCutoff));
+            if (count($samples) > 1000) {
+                $samples = array_slice($samples, -1000);
+            }
+            $coarseCutoff = $nowMs - $coarseSec * 1000;
+            $coarse = array_values(array_filter($coarse, fn($x) => (int) ($x['t'] ?? 0) >= $coarseCutoff));
+            if (count($coarse) > 320) {
+                $coarse = array_slice($coarse, -320);
+            }
+            $h['samples'] = $samples;
+            $h['coarse'] = $coarse;
+            return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse];
+        });
+    }
 
     if ($windowSec > $fineSec && $sinceMs === 0) {
         $minT = $nowMs - $windowSec * 1000;
@@ -364,18 +440,38 @@ function notification_dismiss_all_servers(array $servers, ?string $importance = 
     return [200, "Dismissed $label on $ok server" . ($ok === 1 ? '' : 's')];
 }
 
-/** All sections of all servers, fetched in parallel. */
-function status_all(array $servers): array
+/**
+ * All sections of all servers, fetched in parallel. Slow/optional sections (disks SMART,
+ * parity_history, flash, plugins, ups) are cached in app/data/slow-cache.php for 10 minutes
+ * so 30s refreshes complete in ~1s instead of waiting ~10s on smartctl.
+ */
+function status_all(array $servers, bool $refreshSlow = false): array
 {
+    $now = time();
+    $slowCache = read_data_file('slow-cache.php', ['servers' => []]);
+    $cachedSlow = is_array($slowCache['servers'] ?? null) ? $slowCache['servers'] : [];
+
     $jobs = [];
     $out = [];
+    $slowQueried = [];
     foreach ($servers as $key => $server) {
         $out[$key] = ['key' => $key, 'name' => $server['name'], 'url' => $server['url'], 'reachable' => false, 'sections' => [], 'errors' => []];
         if (empty($server['api_key'])) {
             $out[$key]['errors']['config'] = 'No API key configured';
             continue;
         }
+        $slowFresh = !$refreshSlow
+            && isset($cachedSlow[$key]['at'])
+            && ($now - (int) $cachedSlow[$key]['at']) < SLOW_CACHE_TTL;
+        if ($slowFresh) {
+            $out[$key]['sections'] += ($cachedSlow[$key]['sections'] ?? []);
+        } else {
+            $slowQueried[$key] = ['at' => $now, 'sections' => []];
+        }
         foreach (SECTIONS as $section => $query) {
+            if ($slowFresh && in_array($section, SLOW_SECTIONS, true)) {
+                continue;
+            }
             $timeout = $section === 'disks' ? 18 : 12;
             $jobs["$key|$section"] = [$server, $query, $timeout];
         }
@@ -385,6 +481,9 @@ function status_all(array $servers): array
         $out[$key]['reachable'] = $out[$key]['reachable'] || $r['reachable'];
         if (!empty($r['data'])) {
             $out[$key]['sections'] += $r['data'];
+            if (isset($slowQueried[$key]) && in_array($section, SLOW_SECTIONS, true)) {
+                $slowQueried[$key]['sections'] += $r['data'];
+            }
         }
         // Optional or service-disabled sections are not faults.
         $err = (string) ($r['error'] ?? '');
@@ -397,6 +496,18 @@ function status_all(array $servers): array
         if ($r['error'] && !$ignorable) {
             $out[$key]['errors'][$section] = $r['error'];
         }
+    }
+    // Only persist slow cache for servers that were actually reachable during the probe.
+    $slowToSave = [];
+    foreach ($slowQueried as $key => $entry) {
+        if ($out[$key]['reachable']) {
+            $slowToSave[$key] = $entry;
+        }
+    }
+    if ($slowToSave) {
+        with_data_file('slow-cache.php', ['servers' => []], function (array &$c) use ($slowToSave): void {
+            $c['servers'] = array_merge($c['servers'] ?? [], $slowToSave);
+        });
     }
     foreach ($out as $key => &$s) {
         $protected = array_map('strtolower', $servers[$key]['protected'] ?? []);
@@ -415,6 +526,47 @@ function status_all(array $servers): array
         }
     }
     return array_values($out);
+}
+
+/**
+ * Stale-while-revalidate status snapshot backed by app/data/status-cache.php.
+ * - $cachedOnly: returns cached snapshot in <20ms if < 180s old (instant first paint).
+ * - !$force: deduplicates rapid multi-tab refreshes within 8 seconds.
+ * @return array{time: int, servers: array, cached: bool}
+ */
+function status_all_cached(array $servers, bool $cachedOnly = false, bool $force = false, bool $refreshSlow = false): array
+{
+    $now = time();
+    $snap = read_data_file('status-cache.php', ['at' => 0, 'servers' => []]);
+    $age = $now - (int) ($snap['at'] ?? 0);
+    $hasSnap = !empty($snap['servers']) && is_array($snap['servers']);
+
+    if ($cachedOnly && $hasSnap && $age < 180) {
+        return ['time' => (int) $snap['at'], 'servers' => $snap['servers'], 'cached' => true];
+    }
+    if (!$force && $hasSnap && $age < 8) {
+        return ['time' => (int) $snap['at'], 'servers' => $snap['servers'], 'cached' => true];
+    }
+
+    $fresh = status_all($servers, $refreshSlow);
+    with_data_file('status-cache.php', ['at' => 0, 'servers' => []], function (array &$c) use ($now, $fresh): void {
+        $c['at'] = $now;
+        $c['servers'] = $fresh;
+    });
+    return ['time' => $now, 'servers' => $fresh, 'cached' => false];
+}
+
+/** Clear cached status snapshot after mutating actions so the next refresh reflects live changes. */
+function invalidate_status_cache(bool $includeSlow = false): void
+{
+    with_data_file('status-cache.php', ['at' => 0, 'servers' => []], function (array &$c): void {
+        $c['at'] = 0;
+    });
+    if ($includeSlow) {
+        with_data_file('slow-cache.php', ['servers' => []], function (array &$c): void {
+            $c['servers'] = [];
+        });
+    }
 }
 
 function container_name(array $c): string

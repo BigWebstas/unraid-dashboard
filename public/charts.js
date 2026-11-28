@@ -171,16 +171,16 @@ function startCharts(host, rangeHost, fetchMetrics) {
         b.setAttribute('aria-pressed', String(Number(b.dataset.window) === windowSec));
       }
       fullReload = true;
-      poll(true);
+      poll(true, true);
     });
   }
 
-  async function poll(force) {
+  async function poll(force, cachedOnly) {
     if (busy || (document.hidden && !force)) return;
     busy = true;
     try {
       const lastT = !fullReload && samples.length ? samples[samples.length - 1].t : 0;
-      const qs = lastT ? `since=${lastT}` : `window=${windowSec}`;
+      const qs = lastT ? `since=${lastT}` : `window=${windowSec}${cachedOnly ? '&cached=1' : ''}`;
       const data = await fetchMetrics(qs);
       if (Array.isArray(data.names) && data.names.length) names = data.names;
       const incoming = Array.isArray(data.samples) ? data.samples : [];
@@ -203,8 +203,9 @@ function startCharts(host, rangeHost, fetchMetrics) {
   }
 
   redraw();
-  poll(true);
-  setInterval(() => poll(false), EVERY);
+  // Instant initial paint from server-side metrics-history.php, followed by live 5s updates.
+  poll(true, true).then(() => poll(true, false));
+  setInterval(() => poll(false, false), EVERY);
 
   return {
     exportCsv() {

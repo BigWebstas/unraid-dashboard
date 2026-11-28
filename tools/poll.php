@@ -58,7 +58,8 @@ if (!$alertsOnly) {
 }
 
 if (!$metricsOnly) {
-    $status = status_all($servers);
+    $snap = status_all_cached($servers, false, true);
+    $status = $snap['servers'];
     $ai = ai_config();
     $aiNote = '';
     if ($ai['enabled'] && $ai['auto_triage']) {

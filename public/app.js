@@ -125,13 +125,17 @@ async function maybeAutoTriage(servers) {
   }
 }
 
-async function load(afterAction) {
+async function load(afterAction, opts = {}) {
   if (loading) { again ||= afterAction === true; return; }
   loading = true;
   const flag = active ? '1' : '0';
   active = false;
+  const params = new URLSearchParams({ active: flag });
+  if (opts.cached) params.set('cached', '1');
+  if (opts.force || afterAction === true) params.set('force', '1');
+  let triggerLiveFollowup = false;
   try {
-    const data = await request(`api.php?active=${flag}`);
+    const data = await request(`api.php?${params.toString()}`);
     if (data.thresholds) thresholds = data.thresholds;
     if (data.ai) aiInfo = data.ai;
     maintenance = data.maintenance && typeof data.maintenance === 'object' ? data.maintenance : {};
@@ -144,13 +148,18 @@ async function load(afterAction) {
     renderAlerts(alertsBox, alerts, lastServers, sharedCtx);
     pushDesktopNotifications(alerts);
     root.replaceChildren(...lastServers.map(s => serverCard(s, sharedCtx)));
-    document.getElementById('updated').textContent = `Updated ${new Date(data.time * 1000).toLocaleTimeString()}`;
+    const stamp = new Date(data.time * 1000).toLocaleTimeString();
+    document.getElementById('updated').textContent = data.cached ? `Cached ${stamp} · refreshing…` : `Updated ${stamp}`;
     maybeAutoTriage(lastServers);
+    if (opts.cached && data.cached && (Date.now() / 1000 - data.time) > 12) {
+      triggerLiveFollowup = true;
+    }
   } catch (e) {
     document.getElementById('updated').textContent = `Refresh failed: ${e.message}`;
   } finally {
     loading = false;
-    if (again) { again = false; load(); }
+    if (again) { again = false; load(true); }
+    else if (triggerLiveFollowup) { load(false, { force: true }); }
   }
 }
 
@@ -266,7 +275,7 @@ if (themeBtn) {
 
 webhookTestBtn.addEventListener('click', () => modals.ask('Send a test message to all configured webhooks?', () => actGlobal({ action: 'test_webhooks' }, 'Test webhooks')));
 initDesktopAlerts(document.getElementById('notify-toggle'), say);
-document.getElementById('refresh').addEventListener('click', () => { active = true; load(); });
+document.getElementById('refresh').addEventListener('click', () => { active = true; load(false, { force: true }); });
 for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => { active = true; });
 
 const chartApi = window.startCharts(document.getElementById('charts'), document.getElementById('range'), qs => request(`api.php?view=metrics&${qs}`));
@@ -275,4 +284,4 @@ document.getElementById('metrics-export').addEventListener('click', () => {
   if (!count) { say('No chart samples to export yet.', true); return; }
   downloadFile(`unraid-metrics-${label}.csv`, csv, 'text/csv');
 });
-load();
+load(false, { cached: true });

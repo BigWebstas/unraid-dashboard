@@ -45,8 +45,10 @@ tests/       bash tests/run.sh   (mock API & AI providers, no real servers touch
 
 - **Graphs**: CPU %, Memory %, Network RX (in), Network TX (out), Hottest disk/NVMe temp (°C),
   and CPU temp (°C) across selectable `5m`, `15m`, `1h`, and `24h` timeframes backed by
-  `app/data/metrics-history.php`, with one-click CSV export. (Disk I/O throughput is omitted
-  because Unraid 7.3.4 reports `0` for `ArrayDisk.numReads`/`numWrites`.)
+  `app/data/metrics-history.php`, with one-click CSV export. Initial page load and range
+  switches paint immediately from server-side caches (`status-cache.php`, `metrics-history.php`),
+  slow SMART/optional scopes cache for 10 minutes (`slow-cache.php`), and CPU sensor polling
+  caches for 60 seconds (`temp-cache.php`) while disk temps come from fast array queries.
 - **Alerts**: Aggregates offline servers, CPU/memory/array capacity thresholds, separate HDD
   (`disk_temp_warn/crit`) vs. SSD/NVMe cache (`cache_temp_warn/crit`) temp thresholds, SMART
   failures, UPS power/battery status, Docker port conflicts, parity errors, dead/unhealthy or
