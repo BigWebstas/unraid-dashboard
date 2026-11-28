@@ -117,6 +117,8 @@ check "audit viewer endpoint" "$(c "$U/api.php?view=audit&limit=50")" "action=re
 check "ai diagnose container logs" "$(post "$TOKEN" '{"server":"a","id":"a:1","action":"ai_diagnose_logs","tail":50}')" "Container listening normally"
 check "ai diagnose syslog" "$(post "$TOKEN" '{"server":"a","path":"/var/log/syslog","action":"ai_diagnose_syslog","tail":50}')" "Container listening normally"
 check "ai fleet brief" "$(post "$TOKEN" '{"action":"ai_fleet_brief"}')" "MOCK needs disk2 check"
+check "latest brief persisted" "$(c "$U/api.php?view=brief")" "MOCK needs disk2 check"
+check "latest brief guarded" "$(head -1 "$T/data/latest-brief.php")" '<?php exit; ?>'
 check "ai ask fleet" "$(post "$TOKEN" '{"action":"ai_ask","question":"Which server has the most free space?"}')" "8.5 TB free"
 check "ai ask short rejected" "$(post "$TOKEN" '{"action":"ai_ask","question":"?"}')" "Question must be between"
 check "test webhooks action" "$(post "$TOKEN" '{"action":"test_webhooks"}')" "Delivered to 1 webhook"

@@ -365,6 +365,25 @@ export function initModals(ctx) {
   const aiAskBody = document.getElementById('ai-ask-body');
   let aiBriefLoaded = false;
 
+  function renderBrief(r) {
+    const sevCls = r.overall === 'critical' ? 'bad' : r.overall === 'attention' ? 'warn' : '';
+    const stamp = r.generated_at ? ` · ${new Date(r.generated_at * 1000).toLocaleString()}` : '';
+    const kids = [
+      el('div', 'logs-ai-head',
+        el('span', `pill ${r.overall === 'critical' ? 'crit' : r.overall === 'attention' ? 'warn' : ''}`, r.overall || 'attention'),
+        el('strong', sevCls, r.headline || 'Fleet brief ready'),
+        stamp ? el('span', 'muted', stamp) : null),
+    ];
+    if (Array.isArray(r.highlights) && r.highlights.length) kids.push(el('ul', 'logs-ai-steps', ...r.highlights.map(h => el('li', '', h))));
+    if (Array.isArray(r.actions) && r.actions.length) {
+      kids.push(table(['Server', 'Priority', 'Item', 'Recommendation'], r.actions.map(a => ({
+        bad: a.priority === 'critical', warn: a.priority === 'warn',
+        cells: [a.server || '–', a.priority || 'info', a.item || '–', a.recommendation || '–'],
+      }))));
+    }
+    aiBriefBody.replaceChildren(...kids);
+  }
+
   async function runFleetBrief() {
     const aiInfo = ctx.getAiInfo();
     aiBriefBtn.disabled = true;
@@ -377,26 +396,26 @@ export function initModals(ctx) {
         body: JSON.stringify({ action: 'ai_fleet_brief' }),
       });
       aiBriefLoaded = true;
-      const sevCls = r.overall === 'critical' ? 'bad' : r.overall === 'attention' ? 'warn' : '';
-      const kids = [
-        el('div', 'logs-ai-head',
-          el('span', `pill ${r.overall === 'critical' ? 'crit' : r.overall === 'attention' ? 'warn' : ''}`, r.overall || 'attention'),
-          el('strong', sevCls, r.headline || 'Fleet brief ready')),
-      ];
-      if (Array.isArray(r.highlights) && r.highlights.length) kids.push(el('ul', 'logs-ai-steps', ...r.highlights.map(h => el('li', '', h))));
-      if (Array.isArray(r.actions) && r.actions.length) {
-        kids.push(table(['Server', 'Priority', 'Item', 'Recommendation'], r.actions.map(a => ({
-          bad: a.priority === 'critical', warn: a.priority === 'warn',
-          cells: [a.server || '–', a.priority || 'info', a.item || '–', a.recommendation || '–'],
-        }))));
-      }
-      aiBriefBody.replaceChildren(...kids);
+      renderBrief(r);
     } catch (e) {
       aiBriefBody.replaceChildren(el('span', 'bad', `Fleet brief failed: ${e.message}`));
     } finally {
       aiBriefBtn.disabled = false;
       aiBriefBtn.textContent = 'Refresh brief';
     }
+  }
+
+  async function loadCachedOrRunBrief() {
+    aiBriefBody.replaceChildren(el('span', 'muted', 'Loading latest fleet brief…'));
+    try {
+      const data = await request('api.php?view=brief');
+      if (data.brief) {
+        aiBriefLoaded = true;
+        renderBrief(data.brief);
+        return;
+      }
+    } catch { /* fall through to live brief */ }
+    runFleetBrief();
   }
 
   async function runAskAi(question) {
@@ -428,7 +447,7 @@ export function initModals(ctx) {
     const aiInfo = ctx.getAiInfo();
     aiMeta.textContent = `${aiInfo.provider} · ${aiInfo.model}`;
     aiDialog.showModal();
-    if (!aiBriefLoaded) runFleetBrief();
+    if (!aiBriefLoaded) loadCachedOrRunBrief();
   });
   document.getElementById('ai-close').addEventListener('click', () => aiDialog.close());
   aiDialog.addEventListener('click', e => { if (e.target === aiDialog) aiDialog.close(); });

@@ -145,6 +145,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'brief') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    header('Content-Type: application/json');
+    echo json_encode(['brief' => read_latest_brief()]);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'audit') {
     $_SESSION['seen'] = time();
     session_write_close();

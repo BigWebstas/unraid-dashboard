@@ -391,7 +391,9 @@ function triage_notifications(array $servers, ?string $serverKey = null, bool $f
     $total = count($outItems);
     $analyzed = count($pending);
     $cached = $total - $analyzed;
-    audit("action=ai_triage provider={$ai['provider']} model={$ai['model']} total=$total analyzed=$analyzed cached=$cached result=ok");
+    if ($analyzed > 0 || $force) {
+        audit("action=ai_triage provider={$ai['provider']} model={$ai['model']} total=$total analyzed=$analyzed cached=$cached result=ok");
+    }
 
     $parts = [];
     foreach (['critical' => 'critical', 'action_needed' => 'action needed', 'monitor' => 'monitor', 'noise' => 'noise'] as $k => $lbl) {
@@ -572,15 +574,27 @@ function ai_fleet_brief(array $serversStatus, array $alerts): array
             break;
         }
     }
+    $brief = [
+        'generated_at' => time(),
+        'provider'     => $ai['provider'],
+        'model'        => $ai['model'],
+        'overall'      => $overall,
+        'headline'     => substr(trim((string) ($d['headline'] ?? 'Fleet brief ready')), 0, 260),
+        'highlights'   => $highlights,
+        'actions'      => $actions,
+    ];
+    with_data_file('latest-brief.php', [], function (array &$c) use ($brief): void {
+        $c = $brief;
+    });
     audit("action=ai_fleet_brief provider={$ai['provider']} overall=$overall result=ok");
-    return [200, [
-        'provider'   => $ai['provider'],
-        'model'      => $ai['model'],
-        'overall'    => $overall,
-        'headline'   => substr(trim((string) ($d['headline'] ?? 'Fleet brief ready')), 0, 260),
-        'highlights' => $highlights,
-        'actions'    => $actions,
-    ]];
+    return [200, $brief];
+}
+
+/** Return the most recently saved AI Fleet Health Brief (from morning digest or manual refresh). */
+function read_latest_brief(): ?array
+{
+    $b = read_data_file('latest-brief.php', []);
+    return !empty($b['headline']) ? $b : null;
 }
 
 /** Answer a natural-language question grounded in the live fleet snapshot. */

@@ -233,6 +233,15 @@ function audit(string $event): void
         @file_put_contents($file, "<?php exit; ?>\n", LOCK_EX);
     }
     @file_put_contents($file, $line, FILE_APPEND | LOCK_EX);
+    // Keep audit log bounded (~2,000 entries) if it grows past 512 KB.
+    if ((@filesize($file) ?: 0) > 524288) {
+        $lines = @file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if (is_array($lines)) {
+            $body = array_values(array_filter($lines, fn($l) => !str_starts_with($l, '<?php')));
+            $kept = array_slice($body, -2000);
+            @file_put_contents($file, "<?php exit; ?>\n" . implode("\n", $kept) . "\n", LOCK_EX);
+        }
+    }
 }
 
 /** Return the most recent audit log entries, newest first. */

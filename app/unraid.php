@@ -631,7 +631,14 @@ function container_action(array $server, string $id, string $action): array
         'update'      => "$name: update completed",
         default       => "$name: $action done",
     };
-    return $r['error'] ? [502, $r['error']] : [200, $done];
+    if ($r['error']) {
+        $err = $r['error'];
+        if ($action === 'remove_dead' && str_contains($err, 'Forbidden')) {
+            return [403, "Forbidden — grant Delete: Docker on {$server['name']}'s Unraid API key"];
+        }
+        return [502, $err];
+    }
+    return [200, $done];
 }
 
 /** Bulk Docker actions: start stopped auto-start, restart unhealthy, remove dead, or update outdated containers. */
