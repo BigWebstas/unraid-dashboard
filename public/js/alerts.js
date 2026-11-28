@@ -1,5 +1,5 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, untilClock, noteDomId } from './dom.js';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, untilClock, noteDomId } from './dom.js?v=1.2.0';
 
 const NOTIFY_KEY = 'unraid-desktop-alerts';
 let showSnoozed = false;
@@ -49,7 +49,7 @@ export function pushDesktopNotifications(alerts) {
   knownAlerts = currentIds;
 }
 
-export function renderFleetSummary(fleetBox, servers, alerts, thresholds) {
+export function renderFleetSummary(fleetBox, servers, alerts, thresholds, jump) {
   if (!servers || !servers.length) {
     fleetBox.hidden = true;
     return;
@@ -57,8 +57,17 @@ export function renderFleetSummary(fleetBox, servers, alerts, thresholds) {
   const online = servers.filter(s => s.reachable).length;
   let totalKb = 0, freeKb = 0, cRun = 0, cTotal = 0, cUpd = 0, peakCpu = null, peakMem = null;
   let hotTemp = 0, hotSrv = '', hotIsCache = false;
+  // Where each tile leads: the server that best explains its number.
+  let fullest = null, fullestPct = -1, dockerSrv = null, dockerScore = -1, cpuSrv = null, cpuTop = -1, hotKey = null;
   for (const s of servers) {
     const d = s.sections || {};
+    const kb = d.array?.capacity?.kilobytes;
+    if (kb && Number(kb.total) && Number(kb.used) / Number(kb.total) > fullestPct) { fullestPct = Number(kb.used) / Number(kb.total); fullest = s.key; }
+    if (d.docker) {
+      const score = (d.docker.containers || []).reduce((n, c) => n + (/unhealthy|^dead/i.test(c.status || '') ? 100 : 0) + (c.isUpdateAvailable ? 1 : 0), 0);
+      if (score > dockerScore) { dockerScore = score; dockerSrv = s.key; }
+    }
+    if (Number(d.metrics?.cpu?.percentTotal) > cpuTop) { cpuTop = Number(d.metrics.cpu.percentTotal); cpuSrv = s.key; }
     const cap = d.array?.capacity?.kilobytes;
     if (cap && Number(cap.total)) {
       totalKb += Number(cap.total);
@@ -78,10 +87,10 @@ export function renderFleetSummary(fleetBox, servers, alerts, thresholds) {
       peakMem = peakMem === null ? v : Math.max(peakMem, v);
     }
     for (const dk of [...(d.array?.parities || []), ...(d.array?.disks || [])]) {
-      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotSrv = s.name; hotIsCache = false; }
+      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotKey = s.key; hotSrv = s.name; hotIsCache = false; }
     }
     for (const dk of d.array?.caches || []) {
-      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotSrv = `${s.name} cache`; hotIsCache = true; }
+      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotKey = s.key; hotSrv = `${s.name} cache`; hotIsCache = true; }
     }
   }
   const activeAlerts = (alerts || []).filter(a => !a.snoozed_until);
@@ -89,17 +98,26 @@ export function renderFleetSummary(fleetBox, servers, alerts, thresholds) {
   const hotCrit = hotIsCache ? (thresholds.cache_temp_crit ?? 65) : (thresholds.disk_temp_crit ?? 55);
   const hotWarn = hotIsCache ? (thresholds.cache_temp_warn ?? 55) : (thresholds.disk_temp_warn ?? 45);
 
-  const tile = (label, value, sub, cls) =>
-    el('div', `fleet-tile ${cls || ''}`, el('span', 'muted fleet-lbl', label), el('strong', 'num fleet-val', value), sub ? el('span', 'muted fleet-sub', sub) : null);
+  const tile = (label, value, sub, cls, go) => {
+    const t = el(go ? 'button' : 'div', `fleet-tile ${cls || ''}`,
+      el('span', 'muted fleet-lbl', label),
+      el('strong', 'num fleet-val', cls ? `${cls === 'bad' ? '✖' : '▲'} ${value}` : value),
+      sub ? el('span', 'muted fleet-sub', sub) : null);
+    if (go) { t.type = 'button'; t.dataset.fk = label; t.addEventListener('click', go); }
+    return t;
+  };
+  const to = (key, section) => key ? () => jump(key, section) : null;
+  const firstDown = servers.find(s => !s.reachable);
 
   fleetBox.hidden = false;
   fleetBox.replaceChildren(
-    tile('Servers', `${online}/${servers.length}`, online === servers.length ? 'all online' : `${servers.length - online} offline`, online < servers.length ? 'bad' : ''),
-    tile('Fleet array', totalKb ? `${bytes(freeKb)} free` : '–', totalKb ? `of ${bytes(totalKb)}` : 'pool-only'),
-    tile('Docker', `${cRun}/${cTotal}`, cUpd ? `${cUpd} update${cUpd === 1 ? '' : 's'} available` : 'running'),
-    tile('Peak CPU / RAM', `${peakCpu !== null ? `${Math.round(peakCpu)}%` : '–'} / ${peakMem !== null ? `${Math.round(peakMem)}%` : '–'}`, 'across servers'),
-    tile('Hottest disk', hotTemp ? `${hotTemp}°C` : '–', hotSrv || '', hotTemp >= hotCrit ? 'bad' : hotTemp >= hotWarn ? 'warn' : ''),
-    tile('Active alerts', String(activeAlerts.length), critAlerts ? `${critAlerts} critical` : activeAlerts.length ? 'warnings only' : 'all clear', critAlerts ? 'bad' : activeAlerts.length ? 'warn' : '')
+    tile('Servers', `${online}/${servers.length}`, online === servers.length ? 'all online' : `${servers.length - online} offline`, online < servers.length ? 'bad' : '', to((firstDown || servers[0]).key)),
+    tile('Fleet array', totalKb ? `${bytes(freeKb)} free` : '–', totalKb ? `of ${bytes(totalKb)}` : 'pool-only', '', to(fullest, 'disks')),
+    tile('Docker', `${cRun}/${cTotal}`, cUpd ? `${cUpd} update${cUpd === 1 ? '' : 's'} available` : 'running', '', to(dockerSrv, 'docker')),
+    tile('Peak CPU / RAM', `${peakCpu !== null ? `${Math.round(peakCpu)}%` : '–'} / ${peakMem !== null ? `${Math.round(peakMem)}%` : '–'}`, 'across servers', '', to(cpuSrv)),
+    tile('Hottest disk', hotTemp ? `${hotTemp}°C` : '–', hotSrv || '', hotTemp >= hotCrit ? 'bad' : hotTemp >= hotWarn ? 'warn' : '', to(hotKey, 'disks')),
+    tile('Active alerts', String(activeAlerts.length), critAlerts ? `${critAlerts} critical` : activeAlerts.length ? 'warnings only' : 'all clear', critAlerts ? 'bad' : activeAlerts.length ? 'warn' : '',
+      activeAlerts.length ? () => document.getElementById('alerts').scrollIntoView({ behavior: 'smooth', block: 'start' }) : null)
   );
 }
 
@@ -159,7 +177,7 @@ function renderTriageSummary(servers, ctx) {
         for (const [sKey, ids] of byServer.entries()) {
           await ctx.postAction({ server: sKey, action: 'dismiss_selected', ids }, '', `Dismiss ${activeTriageCat}`);
         }
-      }));
+      }, { verb: `Dismiss ${list.length}` }));
     const closeBtn = el('button', 'small', 'Close');
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', () => { activeTriageCat = null; drawDrawer(); });
@@ -179,12 +197,14 @@ function renderTriageSummary(servers, ctx) {
         dismissBtn.disabled = true;
         ctx.postAction({ server: x.serverKey, id: x.id, action: 'dismiss' }, `${x.serverName}: `, 'Dismiss');
       });
-      return el('li', p === 'critical' ? 'bad' : p === 'action_needed' ? 'warn' : p === 'noise' ? 'muted' : '',
+      const li = el('li', p === 'critical' ? 'bad' : p === 'action_needed' ? 'warn' : p === 'noise' ? 'muted' : '',
         el('span', 'triage-item-text',
           el('span', `pill ai-${p}`, PRIO_LABEL[p] || p), ' ',
           link,
           x.ai.summary ? el('span', 'muted', ` — ${x.ai.summary}`) : null),
         dismissBtn);
+      li.dataset.row = `${x.serverKey}:${x.id}`;
+      return li;
     }));
     drawer.replaceChildren(drawerHead, ul);
   };
@@ -235,12 +255,13 @@ export function renderAlerts(alertsBox, alerts, servers, ctx) {
     const dismissAll = el('button', 'small', 'Dismiss all Unraid notifications');
     dismissAll.type = 'button';
     dismissAll.addEventListener('click', () => ctx.ask('Dismiss all unread Unraid notifications across every server? They move to each server\'s archive.',
-      () => ctx.actGlobal({ action: 'dismiss_all_servers' }, 'Dismiss all notifications')));
+      () => ctx.actGlobal({ action: 'dismiss_all_servers' }, 'Dismiss all notifications'), { verb: 'Dismiss all' }));
     controls.append(dismissAll);
   }
   if (snoozedAlerts.length) {
     const toggle = el('button', 'small', showSnoozed ? 'Hide snoozed' : `Show snoozed (${snoozedAlerts.length})`);
     toggle.type = 'button';
+    toggle.dataset.fk = 'toggle-snoozed';
     toggle.addEventListener('click', () => { showSnoozed = !showSnoozed; renderAlerts(alertsBox, alerts, servers, ctx); });
     controls.append(toggle);
     if (showSnoozed) {
@@ -265,7 +286,7 @@ export function renderAlerts(alertsBox, alerts, servers, ctx) {
       const d = el('button', 'small', 'dismiss all');
       d.type = 'button';
       d.addEventListener('click', () => ctx.ask(`Dismiss all unread notifications on ${a.server_name}? They move to the server's archive.`,
-        () => ctx.postAction({ server: a.server, action: 'dismiss_all' }, `${a.server_name}: `, 'Dismiss all')));
+        () => ctx.postAction({ server: a.server, action: 'dismiss_all' }, `${a.server_name}: `, 'Dismiss all'), { verb: 'Dismiss all' }));
       btns.append(d);
     }
     if (a.in_maintenance) {
@@ -286,9 +307,15 @@ export function renderAlerts(alertsBox, alerts, servers, ctx) {
         btns.append(b);
       }
     }
-    return el('li', snoozed ? 'muted' : (a.severity === 'crit' ? 'bad' : 'warn'),
-      el('span', 'alert-text', pill, ' ', el('strong', '', `${a.server_name}: ${a.title}`), a.detail ? ` — ${a.detail}` : ''),
+    const go = el('button', 'alert-link', `${a.server_name}: ${a.title}`);
+    go.type = 'button';
+    go.title = 'Show on the server card';
+    go.addEventListener('click', () => ctx.jumpToAlert(a));
+    const li = el('li', snoozed ? 'muted' : (a.severity === 'crit' ? 'bad' : 'warn'),
+      el('span', 'alert-text', pill, ' ', go, a.detail ? ` — ${a.detail}` : ''),
       btns);
+    li.dataset.row = a.id;
+    return li;
   })) : null;
 
   alertsBox.className = crits ? 'alerts-panel crit' : warns ? 'alerts-panel warn' : 'alerts-panel';

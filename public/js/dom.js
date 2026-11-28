@@ -65,24 +65,57 @@ export function noteDomId(serverKey, noteId) {
   return `note-${serverKey}-${String(noteId).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 }
 
-export function meter(label, pct, detail) {
-  const bar = el('meter');
-  bar.min = 0; bar.max = 100; bar.high = 85; bar.optimum = 0; bar.low = 70;
-  bar.value = pct || 0;
-  return el('div', 'meter', el('span', '', label), bar, el('span', 'num', detail ?? `${Math.round(pct)}%`));
+function bar(pct, low = 70, high = 85) {
+  const m = el('meter');
+  m.min = 0; m.max = 100; m.optimum = 0; m.low = low; m.high = Math.max(low, high);
+  m.value = pct || 0;
+  return m;
 }
 
-export function section(openSet, key, title, badge, bad, body) {
-  const d = el('details', '', el('summary', '', title, el('span', bad ? 'badge bad' : 'badge', badge)), body);
+export function meter(label, pct, detail, warn, crit) {
+  return el('div', 'meter', el('span', '', label), bar(pct, warn, crit), el('span', 'num', detail ?? `${Math.round(pct)}%`));
+}
+
+// Compact fill bar for a table cell.
+export function usage(pct, warn, crit) {
+  const m = bar(pct, warn, crit);
+  m.setAttribute('aria-label', `${Math.round(pct)}% used`);
+  return el('span', 'usage', m, el('span', `num ${pct >= crit ? 'bad' : pct >= warn ? 'warn' : ''}`, `${Math.round(pct)}%`));
+}
+
+// Severity shown as a shape as well as a color.
+export function flag(level) {
+  const f = el('span', `flag ${level}`, level === 'bad' ? '✖' : '▲');
+  f.setAttribute('role', 'img');
+  f.setAttribute('aria-label', level === 'bad' ? 'Problem' : 'Warning');
+  f.title = level === 'bad' ? 'Problem' : 'Warning';
+  return f;
+}
+
+export function tempText(temp, warn, crit) {
+  const t = Math.round(temp);
+  const level = temp >= crit ? 'bad' : temp >= warn ? 'warn' : '';
+  return el('span', `num temp ${level || 'ok'}`, level ? `${level === 'bad' ? '✖' : '▲'} ${t}°C` : `${t}°C`);
+}
+
+// forced: show open without remembering it (used by the problems-only view).
+export function section(openSet, key, title, badge, bad, body, forced) {
+  const d = el('details', '', el('summary', '', title, el('span', bad ? 'badge bad' : 'badge', bad ? `▲ ${badge}` : badge)), body);
   d.dataset.key = key;
-  d.open = openSet.has(key);
-  d.addEventListener('toggle', () => d.open ? openSet.add(key) : openSet.delete(key));
+  d.querySelector('summary').dataset.fk = title;
+  d.open = forced || openSet.has(key);
+  if (!forced) d.addEventListener('toggle', () => { if (d.isConnected) { if (d.open) openSet.add(key); else openSet.delete(key); } });
   return d;
 }
 
 export function table(head, rows) {
   const t = el('table', '', el('tr', '', ...head.map(h => el('th', '', h))));
-  for (const r of rows) t.append(el('tr', r.bad ? 'bad' : r.warn ? 'warn' : '', ...r.cells.map(c => el('td', '', c))));
+  for (const r of rows) {
+    const level = r.bad ? 'bad' : r.warn ? 'warn' : '';
+    const tr = el('tr', level, ...r.cells.map((c, i) => el('td', '', i === 0 && level ? el('span', 'flagged', flag(level), el('span', '', c)) : c)));
+    if (r.key) tr.dataset.row = r.key;
+    t.append(tr);
+  }
   return el('div', 'scroll', t);
 }
 

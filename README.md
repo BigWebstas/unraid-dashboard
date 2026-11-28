@@ -58,6 +58,12 @@ tests/       bash tests/run.sh   (mock API & AI providers, no real servers touch
 - **Health & Observability**: In-app **Config & API Scope Health** modal (`Health`), **Audit
   log** viewer with JSON export, **Global fleet search** (`/` or `Ctrl+K`), **Fleet summary
   strip**, installable **PWA**, and Light/Dark/Auto theme toggle.
+- **Working with the page**: refreshes keep ticked notifications, filter focus and table
+  scroll. Open sections, hidden graphs, hidden graph series and the **Problems only** view are
+  remembered per browser. Summary tiles and alerts jump to the matching server section, search
+  results take arrow keys and Enter, less common actions sit in `⋯` menus, and a banner
+  appears after two failed refreshes. Menus and toasts need a browser with the Popover API
+  (Chrome/Edge 114+, Firefox 125+, Safari 17+).
 - **Home Assistant iframe embed (optional)**: Run
   `php tools/setup-embed.php https://ha.webstas.net` (add `--read-only` for a kiosk/view-only
   iframe) to generate a 64-character token and whitelist your Home Assistant origin in CSP

@@ -1,8 +1,9 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js';
-import { initModals } from './js/modals.js';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js';
-import { serverCard } from './js/cards.js';
+import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.2.0';
+import { initModals } from './js/modals.js?v=1.2.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.2.0';
+import { serverCard } from './js/cards.js?v=1.2.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.2.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -15,20 +16,23 @@ if (location.search.includes('token=')) {
 const root = document.getElementById('servers');
 const fleetBox = document.getElementById('fleet');
 const alertsBox = document.getElementById('alerts');
-const msg = document.getElementById('message');
+const staleBox = document.getElementById('stale');
 const aiOpenBtn = document.getElementById('ai-open');
 const webhookTestBtn = document.getElementById('webhook-test');
 const refreshRateSel = document.getElementById('refresh-rate');
 const fleetSearch = document.getElementById('fleet-search');
 const fleetResults = document.getElementById('fleet-results');
 
-const open = new Set();
+const open = persistedSet('unraid-open-sections');
 const dockerFilter = new Map();
 const noteFilter = new Map();
+const noteSelected = new Map();
 const RATE_KEY = 'unraid-refresh-ms';
 const THEME_KEY = 'unraid-theme';
 
-let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, cache_temp_crit: 65 };
+let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, cache_temp_crit: 65, array_warn: 85, array_crit: 95 };
+let problemsOnly = stored('unraid-problems-only', false) === true;
+let failures = 0, dataTime = 0, renderPending = false;
 let aiInfo = { enabled: false, auto_triage: false, provider: '', model: '' };
 let maintenance = {};
 let lastServers = [];
@@ -39,22 +43,23 @@ const autoTriageTried = new Map();
 let active = true, loading = false, again = false;
 
 function say(text, bad) {
-  msg.textContent = text;
-  msg.className = bad ? 'bad' : '';
-  msg.hidden = !text;
+  if (text) toast(text, { bad });
 }
 
 async function postAction(payload, prefix, label) {
-  say(`${prefix}${label} requested…`);
+  const note = toast(`${prefix}${label} requested…`, { sticky: true });
+  const release = markBusy();
   try {
     const r = await request('api.php', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
       body: JSON.stringify(payload),
     });
-    say(r.message);
+    note.update(r.message);
   } catch (e) {
-    say(`${prefix}${label} failed: ${e.message}`, true);
+    note.update(`${prefix}${label} failed: ${e.message}`, true);
+  } finally {
+    release();
   }
   load(true);
 }
@@ -65,6 +70,7 @@ const actGlobal = (payload, label) => postAction(payload, '', label);
 function jumpToNotification(serverKey, noteId, category) {
   const detailsKey = `${serverKey}-alerts`;
   open.add(detailsKey);
+  if (problemsOnly && !document.getElementById(noteDomId(serverKey, noteId))) setProblemsOnly(false);
   const details = document.querySelector(`details[data-key="${detailsKey}"]`);
   if (details) details.open = true;
   const targetFilter = category ? `cat:${category}` : '';
@@ -76,10 +82,55 @@ function jumpToNotification(serverKey, noteId, category) {
     const row = document.getElementById(noteDomId(serverKey, noteId));
     if (!row) return;
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    row.classList.remove('flash');
-    void row.offsetWidth;
-    row.classList.add('flash');
+    flash(row);
   }, 30);
+}
+
+// Rebuild the summary, alerts and server cards without disturbing what the user is doing.
+function renderAll() {
+  // A refresh would close an open row menu, so wait until it is dismissed.
+  if (rowMenuOpen()) { renderPending = true; return; }
+  renderPending = false;
+  keepUiState([fleetBox, alertsBox, root], () => {
+    renderFleetSummary(fleetBox, lastServers, lastAlerts, thresholds, jumpTo);
+    renderAlerts(alertsBox, lastAlerts, lastServers, sharedCtx);
+    root.replaceChildren(...lastServers.map(s => serverCard(s, sharedCtx)));
+  });
+  applyBusy();
+}
+const flushRender = () => setTimeout(() => { if (renderPending) renderAll(); }, 0);
+
+function flash(node) {
+  node.classList.remove('flash');
+  void node.offsetWidth;
+  node.classList.add('flash');
+}
+
+// Open a server card, or one of its sections, and bring it into view. `row` names a table row that must be visible.
+function jumpTo(serverKey, section, row) {
+  const find = () => {
+    const card = document.getElementById(`server-${serverKey}`);
+    if (!card || !section) return card;
+    return card.querySelector(`details[data-key="${serverKey}-${section}"], [data-anchor="${section}"]`);
+  };
+  if (section) open.add(`${serverKey}-${section}`);
+  // The target may be filtered out of the problems-only view.
+  const hasRow = () => row === undefined || [...(find()?.querySelectorAll('tr[data-row]') || [])].some(r => r.dataset.row === String(row));
+  if (problemsOnly && !(find() && hasRow())) setProblemsOnly(false);
+  const node = find() || document.getElementById(`server-${serverKey}`);
+  if (!node) return;
+  if (node.tagName === 'DETAILS') node.open = true;
+  node.scrollIntoView({ behavior: 'smooth', block: node.tagName === 'ARTICLE' ? 'start' : 'center' });
+  flash(node);
+}
+
+const ALERT_SECTION = { array_state: 'array', array_cap: 'array', parity_errors: 'array', disk_health: 'disks', disk_temp: 'disks', disk_smart: 'smart', ups: 'ups', port_conflict: 'docker', docker: 'docker', vm: 'vms', unraid_alert: 'alerts', unraid_warning: 'alerts' };
+function jumpToAlert(a) {
+  if (a.kind === 'docker') {
+    dockerFilter.set(a.server, a.id.split(':').slice(2).join(':'));
+    renderAll();
+  }
+  jumpTo(a.server, ALERT_SECTION[a.kind]);
 }
 
 const modals = initModals({ csrf, say, act, postAction, getAiInfo: () => aiInfo });
@@ -88,6 +139,10 @@ const sharedCtx = {
   open,
   dockerFilter,
   noteFilter,
+  noteSelected,
+  problemsOnly: () => problemsOnly,
+  flushRender,
+  jumpToAlert,
   ask: modals.ask,
   openLogs: modals.openLogs,
   openSyslogs: modals.openSyslogs,
@@ -116,17 +171,17 @@ async function maybeAutoTriage(servers) {
   for (const k of untriaged) autoTriageTried.set(k, now);
   autoTriaging = true;
   const prov = aiInfo.provider ? aiInfo.provider[0].toUpperCase() + aiInfo.provider.slice(1) : 'AI';
-  say(`Auto-triaging ${untriaged.length} new notification${untriaged.length === 1 ? '' : 's'} (${prov})…`);
+  const note = toast(`Auto-triaging ${untriaged.length} new notification${untriaged.length === 1 ? '' : 's'} (${prov})…`, { sticky: true });
   try {
     const r = await request('api.php', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
       body: JSON.stringify({ action: 'ai_triage', auto: true }),
     });
-    say(r.message);
+    note.update(r.message);
     load(true);
   } catch (e) {
-    say(`Auto AI triage (${prov}) failed: ${e.message}`, true);
+    note.update(`Auto AI triage (${prov}) failed: ${e.message}`, true);
   } finally {
     autoTriaging = false;
   }
@@ -151,10 +206,12 @@ async function load(afterAction, opts = {}) {
     const alerts = Array.isArray(data.alerts) ? data.alerts : [];
     lastServers = data.servers || [];
     lastAlerts = alerts;
-    renderFleetSummary(fleetBox, lastServers, lastAlerts, thresholds);
-    renderAlerts(alertsBox, alerts, lastServers, sharedCtx);
+    chartApi.setThresholds(thresholds);
+    renderAll();
     pushDesktopNotifications(alerts);
-    root.replaceChildren(...lastServers.map(s => serverCard(s, sharedCtx)));
+    failures = 0;
+    dataTime = data.time * 1000;
+    showStale();
     const stamp = new Date(data.time * 1000).toLocaleTimeString();
     document.getElementById('updated').textContent = data.cached ? `Cached ${stamp} · refreshing…` : `Updated ${stamp}`;
     maybeAutoTriage(lastServers);
@@ -163,6 +220,8 @@ async function load(afterAction, opts = {}) {
     }
   } catch (e) {
     document.getElementById('updated').textContent = `Refresh failed: ${e.message}`;
+    failures++;
+    showStale();
   } finally {
     loading = false;
     if (again) { again = false; load(true); }
@@ -170,10 +229,67 @@ async function load(afterAction, opts = {}) {
   }
 }
 
+// After two failed refreshes, dim the cards and say how old they are.
+function showStale() {
+  const stale = failures >= 2;
+  document.body.classList.toggle('stale', stale);
+  staleBox.hidden = !stale;
+  if (!stale) return;
+  const sec = Math.max(0, Math.round((Date.now() - dataTime) / 1000));
+  const age = sec < 90 ? `${sec}s` : sec < 5400 ? `${Math.round(sec / 60)}m` : `${Math.round(sec / 3600)}h`;
+  const text = dataTime ? `▲ Cannot refresh. The data below is ${age} old.` : '▲ Cannot load server data.';
+  if (staleBox.firstChild.textContent !== text) staleBox.firstChild.textContent = text;
+}
+setInterval(() => { if (failures >= 2) showStale(); }, 1000);
+document.getElementById('stale-retry').addEventListener('click', () => { active = true; load(false, { force: true }); });
+
+// Problems-only view
+const problemsBtn = document.getElementById('problems-toggle');
+function setProblemsOnly(on) {
+  problemsOnly = on;
+  store('unraid-problems-only', on);
+  problemsBtn.setAttribute('aria-pressed', String(on));
+  renderAll();
+}
+problemsBtn.setAttribute('aria-pressed', String(problemsOnly));
+problemsBtn.addEventListener('click', () => setProblemsOnly(!problemsOnly));
+
+// Collapsible graphs
+const graphsBtn = document.getElementById('graphs-toggle');
+function setGraphs(shown) {
+  document.getElementById('charts-wrap').classList.toggle('collapsed', !shown);
+  graphsBtn.textContent = shown ? 'Hide graphs' : 'Show graphs';
+  graphsBtn.setAttribute('aria-expanded', String(shown));
+}
+setGraphs(stored('unraid-graphs', true) !== false);
+graphsBtn.addEventListener('click', () => {
+  const shown = graphsBtn.getAttribute('aria-expanded') !== 'true';
+  store('unraid-graphs', shown);
+  setGraphs(shown);
+});
+
+wirePopup(document.getElementById('more-open'), document.getElementById('more-menu'));
+
 // Global fleet search (/ or Ctrl+K)
+let activeHit = -1;
+function closeSearch() {
+  fleetResults.hidden = true;
+  fleetSearch.setAttribute('aria-expanded', 'false');
+  fleetSearch.removeAttribute('aria-activedescendant');
+  activeHit = -1;
+}
+function selectHit(i) {
+  const hits = [...fleetResults.querySelectorAll('.search-hit')];
+  if (!hits.length) return;
+  activeHit = (i + hits.length) % hits.length;
+  hits.forEach((h, n) => h.setAttribute('aria-selected', String(n === activeHit)));
+  fleetSearch.setAttribute('aria-activedescendant', hits[activeHit].id);
+  hits[activeHit].scrollIntoView({ block: 'nearest' });
+}
+
 function searchFleet(raw) {
   const q = raw.trim().toLowerCase();
-  if (!q) { fleetResults.hidden = true; fleetResults.replaceChildren(); return; }
+  if (!q) { closeSearch(); fleetResults.replaceChildren(); return; }
   const hits = [];
   const push = (kind, srv, label, sub, jump) => { if (hits.length < 24) hits.push({ kind, srv, label, sub, jump }); };
   for (const s of lastServers) {
@@ -183,38 +299,19 @@ function searchFleet(raw) {
       if (name.toLowerCase().includes(q) || (c.status || '').toLowerCase().includes(q) || (c.image || '').toLowerCase().includes(q)) {
         push('Docker', s.name, name, c.status, () => {
           dockerFilter.set(s.key, name);
-          open.add(`${s.key}-docker`);
-          root.replaceChildren(...lastServers.map(srv => serverCard(srv, sharedCtx)));
-          document.querySelector(`details[data-key="${s.key}-docker"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (problemsOnly) setProblemsOnly(false); else renderAll();
+          jumpTo(s.key, 'docker');
         });
       }
     }
     for (const v of d.vms?.domains || []) {
-      if ((v.name || '').toLowerCase().includes(q)) {
-        push('VM', s.name, v.name, v.state, () => {
-          open.add(`${s.key}-vms`);
-          const det = document.querySelector(`details[data-key="${s.key}-vms"]`);
-          if (det) { det.open = true; det.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-        });
-      }
+      if ((v.name || '').toLowerCase().includes(q)) push('VM', s.name, v.name, v.state, () => jumpTo(s.key, 'vms', v.id || v.name));
     }
     for (const sh of d.shares || []) {
-      if ((sh.name || '').toLowerCase().includes(q)) {
-        push('Share', s.name, sh.name, `${bytes(sh.free)} free`, () => {
-          open.add(`${s.key}-shares`);
-          const det = document.querySelector(`details[data-key="${s.key}-shares"]`);
-          if (det) { det.open = true; det.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-        });
-      }
+      if ((sh.name || '').toLowerCase().includes(q)) push('Share', s.name, sh.name, `${bytes(sh.free)} free`, () => jumpTo(s.key, 'shares', sh.name));
     }
     for (const dk of [...(d.array?.parities || []), ...(d.array?.disks || []), ...(d.array?.caches || [])]) {
-      if ((dk.name || '').toLowerCase().includes(q)) {
-        push('Disk', s.name, dk.name, dk.temp ? `${dk.temp}°C` : 'spun down', () => {
-          open.add(`${s.key}-disks`);
-          const det = document.querySelector(`details[data-key="${s.key}-disks"]`);
-          if (det) { det.open = true; det.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-        });
-      }
+      if ((dk.name || '').toLowerCase().includes(q)) push('Disk', s.name, dk.name, dk.temp ? `${dk.temp}°C` : 'spun down', () => jumpTo(s.key, 'disks', dk.name));
     }
     for (const n of d.notifications?.list || []) {
       const text = `${n.subject || ''} ${n.title || ''} ${n.description || ''} ${n.ai?.category || ''}`.toLowerCase();
@@ -224,21 +321,35 @@ function searchFleet(raw) {
     }
   }
   fleetResults.hidden = false;
+  fleetSearch.setAttribute('aria-expanded', 'true');
+  activeHit = -1;
   if (!hits.length) {
+    fleetSearch.removeAttribute('aria-activedescendant');
     fleetResults.replaceChildren(el('div', 'muted search-empty', 'No matches across servers.'));
     return;
   }
-  fleetResults.replaceChildren(...hits.map(h => {
+  fleetResults.replaceChildren(...hits.map((h, i) => {
     const b = el('button', 'search-hit', el('span', 'pill ai-cat', h.kind), ' ', el('strong', '', `${h.srv}: ${h.label}`), h.sub ? el('span', 'muted', ` · ${h.sub}`) : null);
     b.type = 'button';
-    b.addEventListener('click', () => { fleetResults.hidden = true; fleetSearch.value = ''; h.jump(); });
+    b.id = `search-hit-${i}`;
+    b.tabIndex = -1;
+    b.setAttribute('role', 'option');
+    b.addEventListener('click', () => { closeSearch(); fleetSearch.value = ''; fleetSearch.blur(); h.jump(); });
     return b;
   }));
+  selectHit(0);
 }
 
 fleetSearch.addEventListener('input', () => searchFleet(fleetSearch.value));
-fleetSearch.addEventListener('keydown', e => { if (e.key === 'Escape') { fleetSearch.value = ''; fleetResults.hidden = true; fleetSearch.blur(); } });
-document.addEventListener('click', e => { if (!e.target.closest('.search-wrap')) fleetResults.hidden = true; });
+fleetSearch.addEventListener('focus', () => { if (fleetSearch.value) searchFleet(fleetSearch.value); });
+fleetSearch.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); fleetSearch.value = ''; closeSearch(); fleetSearch.blur(); return; }
+  if (fleetResults.hidden) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); selectHit(activeHit + (e.key === 'ArrowDown' ? 1 : -1)); }
+  else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); fleetResults.querySelectorAll('.search-hit')[activeHit]?.click(); }
+  else if (e.key === 'Tab') closeSearch();
+});
+document.addEventListener('click', e => { if (!e.target.closest('.search-wrap')) closeSearch(); });
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); fleetSearch.focus(); fleetSearch.select(); }
   else if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); fleetSearch.focus(); }
@@ -280,7 +391,7 @@ if (themeBtn) {
   });
 }
 
-webhookTestBtn.addEventListener('click', () => modals.ask('Send a test message to all configured webhooks?', () => actGlobal({ action: 'test_webhooks' }, 'Test webhooks')));
+webhookTestBtn.addEventListener('click', () => modals.ask('Send a test message to all configured webhooks?', () => actGlobal({ action: 'test_webhooks' }, 'Test webhooks'), { verb: 'Send test' }));
 initDesktopAlerts(document.getElementById('notify-toggle'), say);
 document.getElementById('refresh').addEventListener('click', () => { active = true; load(false, { force: true }); });
 for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => { active = true; });

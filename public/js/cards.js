@@ -1,23 +1,28 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, untilClock, durationText, speedText, safeHttpUrl, meter, section, table, noteDomId } from './dom.js';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, untilClock, durationText, speedText, safeHttpUrl, meter, usage, tempText, section, table, noteDomId } from './dom.js?v=1.2.0';
+import { rowMenu } from './ui.js?v=1.2.0';
+
+const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
+const cap1 = t => t[0].toUpperCase() + t.slice(1);
+const fill = (ctx, pct) => usage(pct, ctx.getThresholds().array_warn ?? 85, ctx.getThresholds().array_crit ?? 95);
 
 function parityControls(s, a, ctx) {
   const p = a.parityCheckStatus || {};
   const hasParity = Array.isArray(a.parities) && a.parities.length > 0;
   const btns = [];
-  const addBtn = (label, action, prompt) => {
+  const addBtn = (label, action, prompt, danger) => {
     const b = el('button', 'small', label);
     b.type = 'button';
-    b.addEventListener('click', () => ctx.ask(prompt, () => ctx.act(s, { action }, label)));
+    b.addEventListener('click', () => ctx.ask(prompt, () => ctx.act(s, { action }, label), { verb: label, danger }));
     btns.push(b);
   };
   if (p.running) {
     if (p.paused) addBtn('Resume parity', 'parity_resume', `Resume parity check on ${s.name}?`);
     else addBtn('Pause parity', 'parity_pause', `Pause running parity check on ${s.name}?`);
-    addBtn('Cancel parity', 'parity_cancel', `Cancel running parity check on ${s.name}?`);
+    addBtn('Cancel parity', 'parity_cancel', `Cancel running parity check on ${s.name}? Progress is lost.`, true);
   } else if (hasParity) {
     addBtn('Start parity check', 'parity_start', `Start a non-correcting parity check on ${s.name}?`);
-    addBtn('Correcting check', 'parity_start_correct', `Start a CORRECTING parity check on ${s.name}?`);
+    addBtn('Correcting check', 'parity_start_correct', `Start a CORRECTING parity check on ${s.name}? It writes to the parity disk.`, true);
   }
   return btns.length ? el('div', 'row-actions', ...btns) : null;
 }
@@ -26,7 +31,11 @@ function arrayCard(s, a, parityHistory, ctx) {
   const out = [];
   const cap = a.capacity.kilobytes;
   const pct = 100 * Number(cap.used) / Number(cap.total) || 0;
-  if (Number(cap.total)) out.push(meter('Array', pct, `${bytes(cap.free)} free of ${bytes(cap.total)}`));
+  if (Number(cap.total)) {
+    const m = meter('Array', pct, `${bytes(cap.free)} free of ${bytes(cap.total)}`, ctx.getThresholds().array_warn ?? 85, ctx.getThresholds().array_crit ?? 95);
+    m.dataset.anchor = 'array';
+    out.push(m);
+  }
   const p = a.parityCheckStatus || {};
   const speed = p.speed && p.speed !== '0' ? ` @ ${speedText(p.speed)}` : '';
   const parity = p.running
@@ -49,17 +58,23 @@ function arrayCard(s, a, parityHistory, ctx) {
   const isWarn = d => !isBad(d) && d.temp && d.temp >= tWarn(d);
   const bad = disks.filter(isBad).length;
   const hottest = Math.max(0, ...disks.map(d => d.temp || 0));
-  out.push(section(ctx.open, `${s.key}-disks`, 'Disks', bad ? `${bad} with problems` : `${disks.length}${hottest ? ` · max ${hottest}°C` : ''}`, bad > 0,
-    table(['Disk', 'Temp', 'Errors', 'Used'], disks.map(d => ({
-      bad: isBad(d), warn: isWarn(d),
-      cells: [d.name, d.temp ? `${d.temp}°C` : 'spun down', String(d.numErrors ?? 0), Number(d.fsSize) ? `${Math.round(100 * d.fsUsed / d.fsSize)}%` : '–'],
-    })))));
+  const only = ctx.problemsOnly();
+  const shownDisks = only ? disks.filter(d => isBad(d) || isWarn(d)) : disks;
+  if (shownDisks.length) {
+    out.push(sec(ctx, s, 'disks', 'Disks', bad ? `${bad} with problems` : `${disks.length}${hottest ? ` · max ${hottest}°C` : ''}`, bad > 0,
+      table(['Disk', 'Temp', 'Errors', 'Used'], shownDisks.map(d => ({
+        key: d.name, bad: isBad(d), warn: isWarn(d),
+        cells: [d.name, d.temp ? tempText(d.temp, tWarn(d), tCrit(d)) : 'spun down', String(d.numErrors ?? 0), Number(d.fsSize) ? fill(ctx, 100 * d.fsUsed / d.fsSize) : '–'],
+      })))));
+  }
 
-  if (Array.isArray(parityHistory) && parityHistory.length) {
-    const anyErr = parityHistory.some(x => (x.errors || 0) > 0);
-    out.push(section(ctx.open, `${s.key}-parity-hist`, 'Parity history', `${parityHistory.length} runs`, anyErr,
-      table(['Date', 'Status', 'Duration', 'Speed', 'Errors'], parityHistory.slice(0, 10).map(h => ({
-        bad: (h.errors || 0) > 0 || h.status === 'FAILED',
+  const history = Array.isArray(parityHistory) ? parityHistory : [];
+  const failedRun = h => (h.errors || 0) > 0 || h.status === 'FAILED';
+  const runs = only ? history.filter(failedRun) : history;
+  if (runs.length) {
+    out.push(sec(ctx, s, 'parity-hist', 'Parity history', `${history.length} runs`, history.some(failedRun),
+      table(['Date', 'Status', 'Duration', 'Speed', 'Errors'], runs.slice(0, 10).map(h => ({
+        key: String(h.date), bad: failedRun(h),
         cells: [h.date ? new Date(h.date).toLocaleDateString() : '–', String(h.status || '–').toLowerCase(), durationText(h.duration), speedText(h.speed), String(h.errors ?? 0)],
       })))));
   }
@@ -70,10 +85,19 @@ function smartCard(s, disks, ctx) {
   const isBad = d => d.smartStatus && !['OK', 'UNKNOWN'].includes(String(d.smartStatus).toUpperCase());
   const failed = disks.filter(isBad).length;
   const okCount = disks.filter(d => String(d.smartStatus || '').toUpperCase() === 'OK').length;
-  return section(ctx.open, `${s.key}-smart`, 'SMART health', failed ? `${failed} failed` : `${okCount}/${disks.length} OK`, failed,
-    table(['Device', 'Model', 'SMART', 'Temp', 'State'], disks.map(d => ({
-      bad: isBad(d),
-      cells: [d.device || '–', d.name || '–', d.smartStatus || '–', d.temperature ? `${Math.round(d.temperature)}°C` : '–', d.isSpinning ? 'active' : 'standby'],
+  const t = ctx.getThresholds();
+  const temp = d => {
+    if (!d.temperature) return '–';
+    // The SMART query has no media type, so solid state is recognised by name.
+    const ssd = /nvme|ssd/i.test(`${d.device || ''} ${d.name || ''}`);
+    return tempText(d.temperature, ssd ? t.cache_temp_warn ?? 55 : t.disk_temp_warn ?? 45, ssd ? t.cache_temp_crit ?? 65 : t.disk_temp_crit ?? 55);
+  };
+  const shown = ctx.problemsOnly() ? disks.filter(isBad) : disks;
+  if (!shown.length) return null;
+  return sec(ctx, s, 'smart', 'SMART health', failed ? `${failed} failed` : `${okCount}/${disks.length} OK`, failed,
+    table(['Device', 'Model', 'SMART', 'Temp', 'State'], shown.map(d => ({
+      key: d.device || d.name, bad: isBad(d),
+      cells: [d.device || '–', d.name || '–', d.smartStatus || '–', temp(d), d.isSpinning ? 'active' : 'standby'],
     }))));
 }
 
@@ -82,7 +106,8 @@ function upsCard(s, devices, ctx) {
   const bad = devices.some(isBad);
   const first = devices[0];
   const badge = bad ? first.status : `${first.status} · ${first.battery?.chargeLevel ?? '?'}% · ${first.power?.loadPercentage ?? '?'}% load`;
-  return section(ctx.open, `${s.key}-ups`, 'UPS', badge, bad,
+  if (ctx.problemsOnly() && !bad) return null;
+  return sec(ctx, s, 'ups', 'UPS', badge, bad,
     table(['UPS', 'Status', 'Battery', 'Runtime', 'Load'], devices.map(u => {
       const watts = u.power?.currentPower ? ` (${Math.round(u.power.currentPower)}W)` : '';
       return {
@@ -92,45 +117,56 @@ function upsCard(s, devices, ctx) {
     })));
 }
 
+const DANGER = new Set(['remove_dead', 'vm_force_stop', 'vm_reset']);
+
 function actionButton(s, c, action, label, ctx) {
   const text = label || action;
-  const b = el('button', 'small', text);
-  b.type = 'button';
+  const btn = el('button', DANGER.has(action) ? 'small danger' : 'small', text);
+  btn.type = 'button';
   const name = c.names[0].replace(/^\//, '');
   const prompt = action === 'remove_dead'
     ? `Permanently remove dead container ${name} on ${s.name}? The image is kept.`
     : action === 'update'
     ? `Pull the latest image and recreate ${name} on ${s.name}?`
-    : `${text[0].toUpperCase() + text.slice(1)} ${name} on ${s.name}?`;
-  b.addEventListener('click', () => ctx.ask(prompt, () => ctx.act(s, { id: c.id, action }, `${name}: ${text}`)));
-  return b;
+    : `${cap1(text)} ${name} on ${s.name}?`;
+  const verb = action === 'remove_dead' ? 'Remove container' : `${cap1(text)} container`;
+  btn.addEventListener('click', () => ctx.ask(prompt, () => ctx.act(s, { id: c.id, action }, `${name}: ${text}`), { verb, danger: DANGER.has(action) }));
+  return btn;
 }
 
 function vmCard(s, domains, ctx) {
   const running = domains.filter(x => x.state === 'RUNNING').length;
   const crashed = domains.some(x => x.state === 'CRASHED');
   const vmBtn = (v, label, action) => {
-    const b = el('button', 'small', label);
+    const danger = DANGER.has(action);
+    const b = el('button', danger ? 'small danger' : 'small', label);
     b.type = 'button';
-    b.addEventListener('click', () => ctx.ask(`${label[0].toUpperCase() + label.slice(1)} VM ${v.name} on ${s.name}?`,
-      () => ctx.act(s, { id: v.id, action }, `VM ${v.name}: ${label}`)));
+    const warning = action === 'vm_force_stop' || action === 'vm_reset' ? ' Unsaved data in the VM may be lost.' : '';
+    b.addEventListener('click', () => ctx.ask(`${cap1(label)} VM ${v.name} on ${s.name}?${warning}`,
+      () => ctx.act(s, { id: v.id, action }, `VM ${v.name}: ${label}`), { verb: `${cap1(label)} VM`, danger }));
     return b;
   };
-  return section(ctx.open, `${s.key}-vms`, 'VMs', `${running}/${domains.length} running`, crashed,
-    table(['VM', 'State', ''], domains.map(v => {
-      const actions = [];
+  const shown = ctx.problemsOnly() ? domains.filter(v => v.state === 'CRASHED') : domains;
+  if (!shown.length) return null;
+  return sec(ctx, s, 'vms', 'VMs', `${running}/${domains.length} running`, crashed,
+    table(['VM', 'State', ''], shown.map(v => {
+      let main = [], more = [];
       if (v.id && !v.protected) {
         if (v.state === 'RUNNING') {
-          actions.push(vmBtn(v, 'pause', 'vm_pause'), vmBtn(v, 'reboot', 'vm_reboot'), vmBtn(v, 'stop', 'vm_stop'), vmBtn(v, 'reset', 'vm_reset'), vmBtn(v, 'force stop', 'vm_force_stop'));
+          main = [vmBtn(v, 'stop', 'vm_stop')];
+          more = [vmBtn(v, 'pause', 'vm_pause'), vmBtn(v, 'reboot', 'vm_reboot'), vmBtn(v, 'reset', 'vm_reset'), vmBtn(v, 'force stop', 'vm_force_stop')];
         } else if (v.state === 'PAUSED') {
-          actions.push(vmBtn(v, 'resume', 'vm_resume'), vmBtn(v, 'reset', 'vm_reset'), vmBtn(v, 'force stop', 'vm_force_stop'));
+          main = [vmBtn(v, 'resume', 'vm_resume')];
+          more = [vmBtn(v, 'reset', 'vm_reset'), vmBtn(v, 'force stop', 'vm_force_stop')];
         } else {
-          actions.push(vmBtn(v, 'start', 'vm_start'));
+          main = [vmBtn(v, 'start', 'vm_start')];
         }
       }
       return {
+        key: v.id || v.name,
         bad: v.state === 'CRASHED',
-        cells: [v.name, v.state.toLowerCase(), v.protected ? el('span', 'muted', 'protected') : el('span', 'actions', ...actions)],
+        cells: [v.name, v.state.toLowerCase(), v.protected ? el('span', 'muted', 'protected')
+          : el('span', 'actions', ...main, more.length ? rowMenu(`More actions for VM ${v.name}`, more, ctx.flushRender) : null)],
       };
     })));
 }
@@ -138,7 +174,9 @@ function vmCard(s, domains, ctx) {
 function notificationCard(s, data, ctx) {
   const n = data.overview.unread;
   const urgent = n.alert + n.warning;
-  const selected = new Set();
+  // Kept outside the card so ticks survive a refresh.
+  if (!ctx.noteSelected.has(s.key)) ctx.noteSelected.set(s.key, new Set());
+  const selected = ctx.noteSelected.get(s.key);
   let checkboxes = [];
   const aiInfo = ctx.getAiInfo();
 
@@ -148,9 +186,11 @@ function notificationCard(s, data, ctx) {
 
   const dismissSelBtn = el('button', 'small', 'Dismiss selected');
   dismissSelBtn.type = 'button';
+  dismissSelBtn.dataset.fk = 'dismiss-selected';
   dismissSelBtn.disabled = true;
   const selectAllBox = el('input');
   selectAllBox.type = 'checkbox';
+  selectAllBox.setAttribute('aria-label', 'Select all notifications');
 
   const syncBulk = () => {
     dismissSelBtn.disabled = selected.size === 0;
@@ -165,7 +205,8 @@ function notificationCard(s, data, ctx) {
 
   const renderList = () => {
     const curFilter = ctx.noteFilter.get(s.key) || '';
-    const visible = curFilter ? sorted.filter(x => matchesFilter(x, curFilter)) : sorted;
+    const urgentNote = x => x.ai ? ['critical', 'action_needed'].includes(x.ai.priority) : x.importance !== 'INFO';
+    const visible = sorted.filter(x => (!curFilter || matchesFilter(x, curFilter)) && (!ctx.problemsOnly() || urgentNote(x)));
     const visIds = new Set(visible.map(x => x.id));
     for (const id of [...selected]) { if (!visIds.has(id)) selected.delete(id); }
     checkboxes = [];
@@ -205,8 +246,10 @@ function notificationCard(s, data, ctx) {
       const rowCls = x.ai
         ? (x.ai.priority === 'critical' ? 'bad' : x.ai.priority === 'action_needed' ? 'warn' : x.ai.priority === 'noise' ? 'muted' : '')
         : (x.importance === 'INFO' ? '' : 'bad');
+      if (!x.ai && x.importance !== 'INFO') textCol.prepend(el('span', 'pill note-imp', String(x.importance || 'warning').toLowerCase()));
       const li = el('li', rowCls, el('label', 'note-check', cb, textCol), b);
       li.id = noteDomId(s.key, x.id);
+      li.dataset.row = x.id;
       return li;
     });
     listUl.replaceChildren(...items);
@@ -221,7 +264,7 @@ function notificationCard(s, data, ctx) {
     const ids = [...selected];
     if (!ids.length) return;
     ctx.ask(`Dismiss ${ids.length} selected notification${ids.length === 1 ? '' : 's'} on ${s.name}?`,
-      () => ctx.act(s, { action: 'dismiss_selected', ids }, `Dismiss ${ids.length} selected`));
+      () => { selected.clear(); ctx.act(s, { action: 'dismiss_selected', ids }, `Dismiss ${ids.length} selected`); }, { verb: `Dismiss ${ids.length}` });
   });
 
   const body = el('div');
@@ -240,7 +283,7 @@ function notificationCard(s, data, ctx) {
       noiseBtn.type = 'button';
       noiseBtn.addEventListener('click', () => ctx.ask(
         `Dismiss ${aiDismissIds.length} notification${aiDismissIds.length === 1 ? '' : 's'} on ${s.name} marked safe to dismiss by AI?`,
-        () => ctx.act(s, { action: 'dismiss_selected', ids: aiDismissIds }, `Dismiss ${aiDismissIds.length} AI-noise`)));
+        () => ctx.act(s, { action: 'dismiss_selected', ids: aiDismissIds }, `Dismiss ${aiDismissIds.length} AI-noise`), { verb: `Dismiss ${aiDismissIds.length}` }));
       bar.append(noiseBtn);
     }
     for (const [imp, count, label] of [['ALERT', n.alert, 'alerts'], ['WARNING', n.warning, 'warnings'], ['INFO', n.info, 'info']]) {
@@ -248,14 +291,14 @@ function notificationCard(s, data, ctx) {
         const btn = el('button', 'small', `Dismiss ${count} ${label}`);
         btn.type = 'button';
         btn.addEventListener('click', () => ctx.ask(`Dismiss all ${count} unread ${label} on ${s.name}?`,
-          () => ctx.act(s, { action: 'dismiss_all', importance: imp }, `Dismiss ${label}`)));
+          () => ctx.act(s, { action: 'dismiss_all', importance: imp }, `Dismiss ${label}`), { verb: `Dismiss ${count}` }));
         bar.append(btn);
       }
     }
     const all = el('button', 'small', `Dismiss all ${n.total}`);
     all.type = 'button';
     all.addEventListener('click', () => ctx.ask(`Dismiss all ${n.total} unread notifications on ${s.name}? They move to the server's archive.`,
-      () => ctx.act(s, { action: 'dismiss_all' }, 'Dismiss all')));
+      () => ctx.act(s, { action: 'dismiss_all' }, 'Dismiss all'), { verb: `Dismiss all ${n.total}` }));
     bar.append(all);
     body.append(bar);
   }
@@ -286,7 +329,8 @@ function notificationCard(s, data, ctx) {
   renderList();
   body.append(listUl);
   if (n.total > sorted.length) body.append(el('p', 'muted', `Showing newest ${sorted.length} of ${n.total}.`));
-  return section(ctx.open, `${s.key}-alerts`, 'Notifications', n.total ? `${n.total} unread${urgent ? ` · ${urgent} warnings/alerts` : ''}` : 'none', urgent, body);
+  if (ctx.problemsOnly() && !listUl.childElementCount) return null;
+  return sec(ctx, s, 'alerts', 'Notifications', n.total ? `${n.total} unread${urgent ? ` · ${urgent} warnings/alerts` : ''}` : 'none', urgent, body);
 }
 
 function dockerCard(s, dockerData, ctx) {
@@ -328,28 +372,28 @@ function dockerCard(s, dockerData, ctx) {
     const b = el('button', 'small', `Update ${updatesActionable}`);
     b.type = 'button';
     b.addEventListener('click', () => ctx.ask(`Pull latest images and update ${updatesActionable} container${updatesActionable === 1 ? '' : 's'} on ${s.name}? Protected containers are skipped.`,
-      () => ctx.act(s, { action: 'docker_update_all' }, 'Update containers')));
+      () => ctx.act(s, { action: 'docker_update_all' }, 'Update containers'), { verb: `Update ${updatesActionable} container${updatesActionable === 1 ? '' : 's'}` }));
     toolbar.append(b);
   }
   if (stoppedActionable) {
     const b = el('button', 'small', `Start ${stoppedActionable} stopped`);
     b.type = 'button';
     b.addEventListener('click', () => ctx.ask(`Start ${stoppedActionable} stopped auto-start container${stoppedActionable === 1 ? '' : 's'} on ${s.name}?`,
-      () => ctx.act(s, { action: 'docker_start_stopped' }, 'Start stopped containers')));
+      () => ctx.act(s, { action: 'docker_start_stopped' }, 'Start stopped containers'), { verb: `Start ${stoppedActionable} container${stoppedActionable === 1 ? '' : 's'}` }));
     toolbar.append(b);
   }
   if (unhealthyActionable) {
     const b = el('button', 'small', `Restart ${unhealthyActionable} unhealthy`);
     b.type = 'button';
     b.addEventListener('click', () => ctx.ask(`Restart ${unhealthyActionable} unhealthy container${unhealthyActionable === 1 ? '' : 's'} on ${s.name}?`,
-      () => ctx.act(s, { action: 'docker_restart_unhealthy' }, 'Restart unhealthy containers')));
+      () => ctx.act(s, { action: 'docker_restart_unhealthy' }, 'Restart unhealthy containers'), { verb: `Restart ${unhealthyActionable} container${unhealthyActionable === 1 ? '' : 's'}` }));
     toolbar.append(b);
   }
   if (deadActionable) {
-    const b = el('button', 'small', `Remove ${deadActionable} dead`);
+    const b = el('button', 'small danger', `Remove ${deadActionable} dead`);
     b.type = 'button';
     b.addEventListener('click', () => ctx.ask(`Permanently remove ${deadActionable} dead container${deadActionable === 1 ? '' : 's'} on ${s.name}? Images are kept.`,
-      () => ctx.act(s, { action: 'docker_remove_dead' }, 'Remove dead containers')));
+      () => ctx.act(s, { action: 'docker_remove_dead' }, 'Remove dead containers'), { verb: `Remove ${deadActionable} container${deadActionable === 1 ? '' : 's'}`, danger: true }));
     toolbar.append(b);
   }
 
@@ -358,7 +402,8 @@ function dockerCard(s, dockerData, ctx) {
 
   const renderRows = () => {
     const q = (ctx.dockerFilter.get(s.key) || '').trim().toLowerCase();
-    const shown = q ? sorted.filter(c => c.names[0].toLowerCase().includes(q) || (c.status || '').toLowerCase().includes(q)) : sorted;
+    const pool = ctx.problemsOnly() ? sorted.filter(unhealthy) : sorted;
+    const shown = q ? pool.filter(c => c.names[0].toLowerCase().includes(q) || (c.status || '').toLowerCase().includes(q)) : pool;
     tableHost.replaceChildren(table(['Container', 'Status', ''], shown.map(c => {
       const cname = c.names[0].replace(/^\//, '');
       const url = safeHttpUrl(c.webUiUrl);
@@ -371,7 +416,9 @@ function dockerCard(s, dockerData, ctx) {
             ab.title = `Toggle auto-start (currently ${c.autoStart ? 'on' : 'off'})`;
             ab.addEventListener('click', () => ctx.ask(
               `Turn auto-start ${c.autoStart ? 'OFF' : 'ON'} for ${cname} on ${s.name}?`,
-              () => ctx.act(s, { id: c.id, action: 'docker_autostart', autoStart: !c.autoStart }, `${cname}: auto-start ${c.autoStart ? 'off' : 'on'}`)));
+              () => ctx.act(s, { id: c.id, action: 'docker_autostart', autoStart: !c.autoStart }, `${cname}: auto-start ${c.autoStart ? 'off' : 'on'}`),
+              { verb: `Turn auto-start ${c.autoStart ? 'off' : 'on'}` }));
+            ab.dataset.fk = 'autostart';
             return ab;
           })();
       const nameCell = el('span', 'cname-cell', nameNode, c.isUpdateAvailable ? el('span', 'pill upd-badge', 'update') : null, autoPill);
@@ -381,18 +428,22 @@ function dockerCard(s, dockerData, ctx) {
       const logBtn = el('button', 'small', 'logs');
       logBtn.type = 'button';
       logBtn.addEventListener('click', () => ctx.openLogs(s, c));
-      const rowActions = isDead(c)
-        ? [actionButton(s, c, 'remove_dead', 'remove', ctx)]
-        : [
-            ...(c.isUpdateAvailable ? [actionButton(s, c, 'update', 'update', ctx)] : []),
-            ...(c.state === 'RUNNING' ? ['restart', 'stop'] : c.state === 'EXITED' ? ['start'] : []).map(a => actionButton(s, c, a, a, ctx)),
-          ];
+      // One primary action stays visible; the rest go in the row menu.
+      const verbs = isDead(c) ? ['remove_dead'] : [
+        ...(c.isUpdateAvailable ? ['update'] : []),
+        ...(c.state === 'RUNNING' ? ['restart', 'stop'] : c.state === 'EXITED' ? ['start'] : []),
+      ];
+      const buttons = c.protected ? [] : verbs.map(a => actionButton(s, c, a, a === 'remove_dead' ? 'remove' : a, ctx));
+      const [primary, ...rest] = buttons;
       return {
+        key: c.id,
         bad: unhealthy(c),
         cells: [nameCell, c.status,
-          c.protected ? el('span', 'actions', el('span', 'muted', 'protected'), infoBtn, logBtn) : el('span', 'actions', infoBtn, logBtn, ...rowActions)],
+          el('span', 'actions', c.protected ? el('span', 'muted', 'protected') : null, logBtn, primary,
+            rowMenu(`More actions for ${cname}`, [infoBtn, ...rest], ctx.flushRender))],
       };
     })));
+    if (!shown.length) tableHost.replaceChildren(el('p', 'muted', 'No matching containers.'));
   };
   filter.addEventListener('input', () => { ctx.dockerFilter.set(s.key, filter.value); renderRows(); });
   renderRows();
@@ -402,7 +453,8 @@ function dockerCard(s, dockerData, ctx) {
   if (updates) badgeParts.push(`${updates} update${updates === 1 ? '' : 's'}`);
   if (conflictItems.length) badgeParts.push(`${conflictItems.length} port conflict${conflictItems.length === 1 ? '' : 's'}`);
 
-  return section(ctx.open, `${s.key}-docker`, 'Docker', badgeParts.join(' · '), problems || conflictItems.length, el('div', '', toolbar, conflictNode, tableHost));
+  if (ctx.problemsOnly() && !problems && !conflictItems.length) return null;
+  return sec(ctx, s, 'docker', 'Docker', badgeParts.join(' · '), problems || conflictItems.length, el('div', '', toolbar, conflictNode, tableHost));
 }
 
 export function serverCard(s, ctx) {
@@ -415,13 +467,14 @@ export function serverCard(s, ctx) {
   const maintBtn = (() => {
     const b = el('button', `small server-head-btn ${inMaint ? 'warn' : ''}`, inMaint ? `maint til ${untilClock(maintUntil)}` : 'maint');
     b.type = 'button';
+    b.dataset.fk = 'maint';
     b.title = inMaint ? 'Click to end maintenance mode' : 'Silence alerts & webhooks for this server';
     b.addEventListener('click', () => {
       if (inMaint) {
-        ctx.ask(`End maintenance mode on ${s.name}?`, () => ctx.act(s, { action: 'server_maintenance', minutes: 0 }, 'End maintenance'));
+        ctx.ask(`End maintenance mode on ${s.name}?`, () => ctx.act(s, { action: 'server_maintenance', minutes: 0 }, 'End maintenance'), { verb: 'End maintenance' });
       } else {
         ctx.ask(`Enable 2-hour maintenance mode on ${s.name}? Alerts and webhooks for ${s.name} will be silenced.`,
-          () => ctx.act(s, { action: 'server_maintenance', minutes: 120 }, 'Maintenance mode (2h)'));
+          () => ctx.act(s, { action: 'server_maintenance', minutes: 120 }, 'Maintenance mode (2h)'), { verb: 'Silence for 2 hours' });
       }
     });
     return b;
@@ -434,27 +487,40 @@ export function serverCard(s, ctx) {
     return b;
   })() : null;
 
-  const card = el('article', inMaint ? 'in-maint' : '', el('h2', '', el('span', s.reachable ? 'dot up' : 'dot down'), link,
+  const dot = el('span', s.reachable ? 'dot up' : 'dot down', s.reachable ? '✓' : '✕');
+  dot.setAttribute('role', 'img');
+  dot.setAttribute('aria-label', s.reachable ? 'online' : 'offline');
+  dot.title = s.reachable ? 'Online' : 'Offline';
+  const card = el('article', inMaint ? 'in-maint' : '', el('h2', '', dot, link,
     el('span', 'muted', [d.info && `Unraid ${d.info.versions.core.unraid}`, d.info && `up ${since(d.info.os.uptime)}`, !s.reachable && 'offline'].filter(Boolean).join(' · ')),
     maintBtn, syslogBtn));
-  if (d.metrics?.cpu) card.append(meter('CPU', d.metrics.cpu.percentTotal));
-  if (d.metrics?.memory) card.append(meter('Memory', d.metrics.memory.percentTotal));
-  if (d.upsDevices?.length) card.append(upsCard(s, d.upsDevices, ctx));
-  if (d.array) card.append(...arrayCard(s, d.array, d.parityHistory, ctx));
-  if (d.disks?.length) card.append(smartCard(s, d.disks, ctx));
-  if (d.docker) card.append(dockerCard(s, d.docker, ctx));
-  if (d.vms?.domains?.length) card.append(vmCard(s, d.vms.domains, ctx));
+  card.id = `server-${s.key}`;
+  card.dataset.server = s.key;
+  const add = (...nodes) => card.append(...nodes.filter(Boolean));
+  const only = ctx.problemsOnly();
+  if (d.metrics?.cpu) add(meter('CPU', d.metrics.cpu.percentTotal));
+  if (d.metrics?.memory) add(meter('Memory', d.metrics.memory.percentTotal));
+  if (d.upsDevices?.length) add(upsCard(s, d.upsDevices, ctx));
+  if (d.array) add(...arrayCard(s, d.array, d.parityHistory, ctx));
+  if (d.disks?.length) add(smartCard(s, d.disks, ctx));
+  if (d.docker) add(dockerCard(s, d.docker, ctx));
+  if (d.vms?.domains?.length) add(vmCard(s, d.vms.domains, ctx));
   if (d.shares) {
-    card.append(section(ctx.open, `${s.key}-shares`, 'Shares', String(d.shares.length), false,
-      table(['Share', 'Used', 'Free'], d.shares.map(x => ({ cells: [x.name, Number(x.used) ? bytes(x.used) : '–', bytes(x.free)] })))));
+    const pct = x => Number(x.used) ? 100 * Number(x.used) / (Number(x.used) + Number(x.free)) : null;
+    const shares = only ? d.shares.filter(x => pct(x) >= (ctx.getThresholds().array_warn ?? 85)) : d.shares;
+    if (shares.length || !only) {
+      add(sec(ctx, s, 'shares', 'Shares', String(d.shares.length), false,
+        table(['Share', 'Used', 'Free', 'Fill'], shares.map(x => ({ key: x.name, cells: [x.name, Number(x.used) ? bytes(x.used) : '–', bytes(x.free), pct(x) === null ? '–' : fill(ctx, pct(x))] })))));
+    }
   }
-  if (d.flash) card.append(el('p', 'muted flash-line', `Boot flash: ${[d.flash.vendor, d.flash.product].filter(Boolean).join(' ') || d.flash.id}`));
-  if (d.plugins?.length) {
-    card.append(section(ctx.open, `${s.key}-plugins`, 'Plugins', String(d.plugins.length), false,
-      table(['Plugin', 'Version'], d.plugins.map(p => ({ cells: [p.name, p.version || '–'] })))));
+  if (d.flash && !only) add(el('p', 'muted flash-line', `Boot flash: ${[d.flash.vendor, d.flash.product].filter(Boolean).join(' ') || d.flash.id}`));
+  if (d.plugins?.length && !only) {
+    add(sec(ctx, s, 'plugins', 'Plugins', String(d.plugins.length), false,
+      table(['Plugin', 'Version'], d.plugins.map(p => ({ key: p.name, cells: [p.name, p.version || '–'] })))));
   }
-  if (d.notifications) card.append(notificationCard(s, d.notifications, ctx));
-  if (!s.reachable && !s.errors.config) card.append(el('p', 'bad', 'Server unreachable'));
-  else for (const [name, error] of Object.entries(s.errors)) card.append(el('p', 'bad', `${name}: ${error}`));
+  if (d.notifications) add(notificationCard(s, d.notifications, ctx));
+  if (only && s.reachable && !card.querySelector('details')) add(el('p', 'muted', 'No problem disks, containers, VMs, shares or notifications.'));
+  if (!s.reachable && !s.errors.config) add(el('p', 'bad', '✖ Server unreachable'));
+  else for (const [name, error] of Object.entries(s.errors)) add(el('p', 'bad', `✖ ${name}: ${error}`));
   return card;
 }

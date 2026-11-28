@@ -51,15 +51,15 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.1.2">
+<link rel="stylesheet" href="style.css?v=1.2.0">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
 <header>
   <h1>Unraid servers</h1>
   <div class="search-wrap">
-    <input type="search" id="fleet-search" placeholder="Search fleet… (/ or Ctrl+K)" autocomplete="off" aria-label="Search across all servers">
-    <div id="fleet-results" class="search-results" hidden></div>
+    <input type="search" id="fleet-search" placeholder="Search fleet… (/ or Ctrl+K)" autocomplete="off" aria-label="Search across all servers" role="combobox" aria-expanded="false" aria-controls="fleet-results" aria-autocomplete="list">
+    <div id="fleet-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
   </div>
   <span id="updated">Loading…</span>
   <select id="refresh-rate" aria-label="Auto-refresh interval">
@@ -69,15 +69,19 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
     <option value="0">Paused</option>
   </select>
   <button id="ai-open" type="button" hidden>AI assistant</button>
-  <button id="webhook-test" type="button" hidden>Test webhooks</button>
-  <button id="health-open" type="button">Health</button>
-  <button id="audit-open" type="button">Audit log</button>
-  <button id="theme-toggle" type="button" title="Switch light/dark/system theme">Theme: auto</button>
-  <button id="notify-toggle" type="button" hidden>Desktop alerts</button>
   <button id="refresh" type="button">Refresh</button>
-  <?php if (!$viaToken): ?><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="logout" value="1">Sign out</button></form><?php endif ?>
+  <button id="more-open" type="button" aria-label="More options" title="More options">⋯</button>
+  <div id="more-menu" class="popup" popover>
+    <button id="health-open" type="button">Health</button>
+    <button id="audit-open" type="button">Audit log</button>
+    <button id="webhook-test" type="button" hidden>Test webhooks</button>
+    <button id="theme-toggle" type="button" data-keep-open="1" title="Switch light/dark/system theme">Theme: auto</button>
+    <button id="notify-toggle" type="button" data-keep-open="1" hidden>Desktop alerts</button>
+    <?php if (!$viaToken): ?><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="logout" value="1" data-keep-open="1">Sign out</button></form><?php endif ?>
+  </div>
 </header>
-<p id="message" role="status" hidden></p>
+<div id="toasts" popover="manual"></div>
+<div id="stale" class="stale-banner" role="alert" hidden><span></span><button type="button" id="stale-retry" class="small">Retry now</button></div>
 <section id="fleet" class="fleet-strip" aria-label="Fleet summary" hidden></section>
 <section id="alerts" aria-label="Active alerts" hidden></section>
 <section id="charts-wrap" aria-label="Live graphs">
@@ -91,10 +95,15 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
         <button type="button" data-window="86400" aria-pressed="false">24h</button>
       </div>
       <button type="button" id="metrics-export" class="small">Export CSV</button>
+      <button type="button" id="graphs-toggle" class="small" aria-expanded="true" aria-controls="charts">Hide graphs</button>
     </div>
   </div>
   <div id="charts"></div>
 </section>
+<div class="bar">
+  <h2 class="section-title">Servers</h2>
+  <button type="button" id="problems-toggle" class="small" aria-pressed="false">Problems only</button>
+</div>
 <main id="servers"></main>
 <dialog id="confirm">
   <p id="confirm-text"></p>
@@ -196,8 +205,8 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.1.2"></script>
-<script type="module" src="app.js?v=1.1.2"></script>
+<script src="charts.js?v=1.2.0"></script>
+<script type="module" src="app.js?v=1.2.0"></script>
 <?php else: ?>
 <main class="login">
   <form method="post">

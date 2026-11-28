@@ -212,6 +212,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             'disk_temp_crit'  => $cfg['disk_temp_crit'],
             'cache_temp_warn' => $cfg['cache_temp_warn'],
             'cache_temp_crit' => $cfg['cache_temp_crit'],
+            'array_warn'      => $cfg['array_warn'],
+            'array_crit'      => $cfg['array_crit'],
         ],
     ]);
     exit;

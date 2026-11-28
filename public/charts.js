@@ -8,6 +8,22 @@ function startCharts(host, rangeHost, fetchMetrics) {
   let names = [];   // [[key, name]] in config order, which fixes each server's color
   let liveBusy = false;
   let rangeSeq = 0;
+  let limits = {};
+  let hidden = new Set();
+  try { hidden = new Set(JSON.parse(localStorage.getItem('unraid-hidden-series') || '[]')); } catch { /* ignore */ }
+  // Threshold lines for the disk graph; equal values share one line.
+  const diskLines = () => {
+    const byValue = new Map();
+    for (const [key, label, level] of [['disk_temp_warn', 'HDD warn', 'warn'], ['disk_temp_crit', 'HDD crit', 'crit'], ['cache_temp_warn', 'SSD warn', 'warn'], ['cache_temp_crit', 'SSD crit', 'crit']]) {
+      const v = Number(limits[key]);
+      if (!v) continue;
+      const line = byValue.get(v) || { v, labels: [], level };
+      line.labels.push(label);
+      if (level === 'crit') line.level = 'crit';
+      byValue.set(v, line);
+    }
+    return [...byValue.values()];
+  };
 
   const node = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids); return n; };
   const svg = (tag, attrs = {}) => {
@@ -36,7 +52,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
   const gapMs = () => windowSec <= 900 ? 90000 : windowSec <= 3600 ? 150000 : 15 * 60 * 1000;
   const windowMs = () => windowSec * 1000;
 
-  function chart(title, value, format, fixedMax, minCeiling) {
+  function chart(title, value, format, fixedMax, minCeiling, thresholdLines) {
     const legend = node('ul', 'legend');
     const plot = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${title}. Arrow keys step through samples.`, tabindex: '0' });
     const tip = node('div', 'tip');
@@ -46,14 +62,39 @@ function startCharts(host, rangeHost, fetchMetrics) {
     const status = node('p', 'muted', 'Collecting samples…');
     host.append(node('figure', 'chart', node('figcaption', '', title), legend, node('div', 'plot', plot, tip), status, details));
     let cursor = null;
+    const items = new Map();
+    const shownNames = () => names.map(([key, name], i) => [key, name, i]).filter(([key]) => !hidden.has(key));
+    // Legend buttons are reused between redraws so keyboard focus stays put.
+    function legendItem(key, name, i, last) {
+      let it = items.get(key);
+      if (!it) {
+        const label = node('span', ''), val = node('strong', 'num');
+        const btn = node('button', 'legend-btn', node('span', `key s${i % 6 + 1}`), label, val);
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          if (hidden.has(key)) hidden.delete(key); else hidden.add(key);
+          try { localStorage.setItem('unraid-hidden-series', JSON.stringify([...hidden])); } catch { /* ignore */ }
+          redraw();
+        });
+        it = { li: node('li', '', btn), btn, label, val };
+        items.set(key, it);
+        legend.append(it.li);
+      }
+      it.label.textContent = `${name} `;
+      it.val.textContent = format(last);
+      it.btn.setAttribute('aria-pressed', String(!hidden.has(key)));
+      it.btn.title = hidden.has(key) ? `Show ${name} on all graphs` : `Hide ${name} on all graphs`;
+    }
     const end = () => samples.length ? samples[samples.length - 1].t : Date.now();
     const x = t => L + (W - L - R) * (1 - (end() - t) / windowMs());
 
     function draw() {
       const win = windowMs(), gap = gapMs();
       const visible = samples.filter(s => end() - s.t <= win);
-      const values = visible.flatMap(s => names.map(([k]) => value(s.v?.[k]))).filter(v => v !== null && v !== undefined);
-      const max = fixedMax || niceMax(Math.max(0, ...values), minCeiling || 1000);
+      const values = visible.flatMap(s => shownNames().map(([k]) => value(s.v?.[k]))).filter(v => v !== null && v !== undefined);
+      const lines = thresholdLines ? thresholdLines() : [];
+      // Temperature graphs with threshold lines leave just enough headroom to show them.
+      const max = fixedMax || (lines.length ? Math.ceil((Math.max(minCeiling, ...values, ...lines.map(l => l.v)) + 4) / 10) * 10 : niceMax(Math.max(0, ...values), minCeiling || 1000));
       const y = v => T + (H - T - B) * (1 - Math.min(Math.max(v, 0), max) / max);
       plot.replaceChildren();
       for (const f of [0, .25, .5, .75, 1]) {
@@ -77,8 +118,19 @@ function startCharts(host, rangeHost, fetchMetrics) {
         label.textContent = fmtMin(m);
         plot.append(label);
       }
-      legend.replaceChildren(...names.map(([key, name], i) => {
+      for (const l of lines) {
+        plot.append(svg('line', { x1: L, x2: W - R, y1: y(l.v), y2: y(l.v), class: `limit ${l.level}` }));
+        const label = svg('text', { x: L + 4, y: y(l.v) - 3, class: `limit-label ${l.level}` });
+        label.textContent = `${l.labels.join(' / ')} ${l.v}°`;
+        plot.append(label);
+      }
+      for (const [key, li] of items) {
+        if (!names.some(([k]) => k === key)) { li.li.remove(); items.delete(key); }
+      }
+      names.forEach(([key, name], i) => {
         const last = visible.length ? value(visible[visible.length - 1].v?.[key]) : null;
+        legendItem(key, name, i, last);
+        if (hidden.has(key)) return;
         let d = '', before = 0, runLen = 0, lastPt = null;
         const dots = [];
         for (const s of visible) {
@@ -103,8 +155,8 @@ function startCharts(host, rangeHost, fetchMetrics) {
         if (runLen === 1 && lastPt) dots.push(lastPt);
         if (d) plot.append(svg('path', { d, class: `line s${i % 6 + 1}` }));
         for (const [cx, cy] of dots) plot.append(svg('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 2.5, class: `mark s${i % 6 + 1}` }));
-        return node('li', '', node('span', `key s${i % 6 + 1}`), `${name} `, node('strong', 'num', format(last)));
-      }));
+      });
+      status.textContent = names.length && !shownNames().length ? 'All servers are hidden. Select one in the legend.' : 'Collecting samples…';
       status.hidden = values.length > 0;
       hover(visible, max, y);
       if (details.open) fill(visible);
@@ -115,7 +167,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
       tip.hidden = !s;
       if (!s) return;
       plot.append(svg('line', { x1: x(s.t), x2: x(s.t), y1: T, y2: H - B, class: 'cross' }));
-      tip.replaceChildren(node('div', 'muted', clock(s.t)), ...names.map(([key, name], i) => {
+      tip.replaceChildren(node('div', 'muted', clock(s.t)), ...shownNames().map(([key, name, i]) => {
         const v = value(s.v?.[key]);
         if (v !== null && v !== undefined) plot.append(svg('circle', { cx: x(s.t), cy: y(v), r: 4, class: `mark s${i % 6 + 1}` }));
         return node('div', '', node('span', `key s${i % 6 + 1}`), `${name} `, node('strong', 'num', format(v)));
@@ -158,7 +210,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
     chart('Memory usage', v => v?.mem ?? null, percent, 100),
     chart('Network RX (in)', v => v?.rx ?? null, rate, 0, 1000),
     chart('Network TX (out)', v => v?.tx ?? null, rate, 0, 1000),
-    chart('Hottest disk temp', v => v?.disk_temp ?? null, celsius, 0, 60),
+    chart('Hottest disk temp', v => v?.disk_temp ?? null, celsius, 0, 60, diskLines),
     chart('CPU temperature', v => v?.cpu_temp ?? null, celsius, 0, 80),
   ];
   const redraw = () => charts.forEach(draw => draw());
@@ -230,6 +282,11 @@ function startCharts(host, rangeHost, fetchMetrics) {
   setInterval(() => pollLive(false), EVERY);
 
   return {
+    setThresholds(t) {
+      if (JSON.stringify(t) === JSON.stringify(limits)) return;
+      limits = { ...t };
+      redraw();
+    },
     exportCsv() {
       const win = windowMs();
       const endT = samples.length ? samples[samples.length - 1].t : Date.now();

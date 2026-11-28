@@ -1,13 +1,16 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.2.0';
 
 export function initModals(ctx) {
   // Confirm dialog
   const dialog = document.getElementById('confirm');
   document.getElementById('confirm-no').addEventListener('click', () => dialog.close());
-  function ask(question, onYes) {
+  function ask(question, onYes, { verb = 'Confirm', danger = false } = {}) {
     document.getElementById('confirm-text').textContent = question;
-    document.getElementById('confirm-yes').onclick = () => { dialog.close(); onYes(); };
+    const yes = document.getElementById('confirm-yes');
+    yes.textContent = verb;
+    yes.className = danger ? 'danger solid' : 'primary';
+    yes.onclick = () => { dialog.close(); onYes(); };
     dialog.showModal();
   }
 
@@ -277,7 +280,8 @@ export function initModals(ctx) {
         autoBtn.type = 'button';
         autoBtn.addEventListener('click', () => ask(
           `Turn auto-start ${ct.autoStart ? 'OFF' : 'ON'} for ${cname} on ${s.name}?`,
-          () => { cdDialog.close(); ctx.act(s, { id: ct.id, action: 'docker_autostart', autoStart: !ct.autoStart }, `${cname}: auto-start`); }));
+          () => { cdDialog.close(); ctx.act(s, { id: ct.id, action: 'docker_autostart', autoStart: !ct.autoStart }, `${cname}: auto-start`); },
+          { verb: `Turn auto-start ${ct.autoStart ? 'off' : 'on'}` }));
         actNodes.push(autoBtn);
       }
       cdActions.replaceChildren(...actNodes);
