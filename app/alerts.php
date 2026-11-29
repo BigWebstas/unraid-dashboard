@@ -39,6 +39,19 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
             }
         }
 
+        // CPU temperature (a threshold of 0 turns that level off)
+        $cpuTemp = $s['cpu_temp'] ?? null;
+        if (is_numeric($cpuTemp)) {
+            $t = (float) $cpuTemp;
+            $tCrit = (float) ($cfg['cpu_temp_crit'] ?? 90);
+            $tWarn = (float) ($cfg['cpu_temp_warn'] ?? 80);
+            if ($tCrit > 0 && $t >= $tCrit) {
+                $add($s, 'crit', 'cpu_temp', '', 'CPU overheating', sprintf('%.0f°C (threshold %.0f°C)', $t, $tCrit));
+            } elseif ($tWarn > 0 && $t >= $tWarn) {
+                $add($s, 'warn', 'cpu_temp', '', 'CPU running hot', sprintf('%.0f°C (threshold %.0f°C)', $t, $tWarn));
+            }
+        }
+
         // Memory
         $mem = $d['metrics']['memory']['percentTotal'] ?? null;
         if (is_numeric($mem)) {
@@ -72,11 +85,15 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
                 $add($s, 'crit', 'parity_errors', '', 'Parity check errors', "$pErrors errors recorded");
             }
             $diskGroups = [
-                [array_merge($a['parities'] ?? [], $a['disks'] ?? []), $cfg['disk_temp_warn'], $cfg['disk_temp_crit']],
-                [$a['caches'] ?? [], $cfg['cache_temp_warn'] ?? 55, $cfg['cache_temp_crit'] ?? 65],
+                [array_merge($a['parities'] ?? [], $a['disks'] ?? []), false],
+                [$a['caches'] ?? [], true],
             ];
-            foreach ($diskGroups as [$disks, $tWarn, $tCrit]) {
+            foreach ($diskGroups as [$disks, $isPool]) {
                 foreach ($disks as $disk) {
+                    // Limits follow the drive type; without it, pools are assumed solid state.
+                    $ssd = is_bool($disk['rotational'] ?? null) ? !$disk['rotational'] : $isPool;
+                    $tWarn = $ssd ? ($cfg['cache_temp_warn'] ?? 55) : $cfg['disk_temp_warn'];
+                    $tCrit = $ssd ? ($cfg['cache_temp_crit'] ?? 65) : $cfg['disk_temp_crit'];
                     $dname = (string) ($disk['name'] ?? 'disk');
                     $errs = (int) ($disk['numErrors'] ?? 0);
                     $status = $disk['status'] ?? null;

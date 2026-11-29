@@ -11,10 +11,10 @@ function startCharts(host, rangeHost, fetchMetrics) {
   let limits = {};
   let hidden = new Set();
   try { hidden = new Set(JSON.parse(localStorage.getItem('unraid-hidden-series') || '[]')); } catch { /* ignore */ }
-  // Threshold lines for the disk graph; equal values share one line.
-  const diskLines = () => {
+  // Threshold lines for the temperature graphs; equal values share one line.
+  const limitLines = spec => () => {
     const byValue = new Map();
-    for (const [key, label, level] of [['disk_temp_warn', 'HDD warn', 'warn'], ['disk_temp_crit', 'HDD crit', 'crit'], ['cache_temp_warn', 'SSD warn', 'warn'], ['cache_temp_crit', 'SSD crit', 'crit']]) {
+    for (const [key, label, level] of spec) {
       const v = Number(limits[key]);
       if (!v) continue;
       const line = byValue.get(v) || { v, labels: [], level };
@@ -24,6 +24,8 @@ function startCharts(host, rangeHost, fetchMetrics) {
     }
     return [...byValue.values()];
   };
+  const diskLines = limitLines([['disk_temp_warn', 'HDD warn', 'warn'], ['disk_temp_crit', 'HDD crit', 'crit'], ['cache_temp_warn', 'SSD warn', 'warn'], ['cache_temp_crit', 'SSD crit', 'crit']]);
+  const cpuLines = limitLines([['cpu_temp_warn', 'CPU warn', 'warn'], ['cpu_temp_crit', 'CPU crit', 'crit']]);
 
   const node = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids); return n; };
   const svg = (tag, attrs = {}) => {
@@ -211,7 +213,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
     chart('Network RX (in)', v => v?.rx ?? null, rate, 0, 1000),
     chart('Network TX (out)', v => v?.tx ?? null, rate, 0, 1000),
     chart('Hottest disk temp', v => v?.disk_temp ?? null, celsius, 0, 60, diskLines),
-    chart('CPU temperature', v => v?.cpu_temp ?? null, celsius, 0, 80),
+    chart('CPU temperature', v => v?.cpu_temp ?? null, celsius, 0, 80, cpuLines),
   ];
   const redraw = () => charts.forEach(draw => draw());
 

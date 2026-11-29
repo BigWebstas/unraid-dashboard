@@ -184,6 +184,7 @@ button.fleet-tile:hover { border-color: var(--muted); }
 .fleet-tile.bad .fleet-val { color: var(--bad); }
 .fleet-tile.warn .fleet-val { color: var(--warn); }
 button.alert-link { background: none; border: 0; padding: 0; text-align: left; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+.alert-more { margin-top: 6px; }
 .flag { margin-right: 5px; font-size: 10px; }
 .flagged { display: flex; align-items: baseline; }
 .flagged > span:last-child { min-width: 0; }

@@ -64,6 +64,8 @@ check "alerts evaluated (offline)" "$S" '"id":"b:offline"'
 check "alerts evaluated (disk fault)" "$S" '"id":"a:disk_health:disk2"'
 check "alerts evaluated (disk temp)" "$S" '"id":"a:disk_temp:cache"'
 [[ "$S" != *a:disk_temp:nvme_ok* ]] && echo "ok   cache 50C below cache threshold" || { echo "FAIL cache 50C falsely alerted"; fails=1; }
+check "HDD pool uses HDD limit" "$S" '"id":"a:disk_temp:hdd_pool"'
+check "cpu temp thresholds advertised" "$S" '"cpu_temp_warn":80'
 check "cache thresholds advertised" "$S" '"cache_temp_warn":55'
 check "pwa manifest served" "$(c $U/manifest.json)" '"display": "standalone"'
 check "quiet hours suppresses warn keeps crit" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $ts=mktime(23,30,0,1,1,2026); $a=[["id"=>"1","server"=>"a","kind"=>"cpu","severity"=>"warn"],["id"=>"2","server"=>"a","kind"=>"offline","severity"=>"crit"]]; $out=filter_alerts_for_webhooks($a,[],["quiet_hours"=>"23:00-07:00","ai_filter_webhooks"=>false],$ts); echo count($out).":".$out[0]["severity"];')" "1:crit"
@@ -178,6 +180,14 @@ M2=$(c "$U/api.php?view=metrics&window=3600")
 check "metrics cpu" "$M2" '"cpu":23.4'
 check "metrics mem" "$M2" '"mem":61.2'
 check "metrics temps" "$M2" '"cpu_temp":68.5,"disk_temp":58'
+check "cpu temp on status" "$(c "$U/api.php?force=1")" '"cpu_temp":68.5'
+cputemp() { UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $cfg=array_merge(alert_config(),["cpu_temp_warn"=>(int)$argv[2],"cpu_temp_crit"=>(int)$argv[3]]); foreach(evaluate_alerts([["key"=>"a","name"=>"A","reachable"=>true,"cpu_temp"=>(float)$argv[1]]],$cfg) as $a) echo $a["kind"].":".$a["severity"];' "$@"; }
+check "cpu temp warning" "$(cputemp 82 80 90)" "cpu_temp:warn"
+check "cpu temp critical" "$(cputemp 91 80 90)" "cpu_temp:crit"
+[[ -z "$(cputemp 79 80 90)" ]] && echo "ok   cpu temp below limit" || { echo "FAIL cpu temp alerted below limit"; fails=1; }
+[[ -z "$(cputemp 95 0 0)" ]] && echo "ok   cpu temp alerts can be turned off" || { echo "FAIL disabled cpu temp alerted"; fails=1; }
+ssd() { UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $d=["name"=>"d","status"=>"DISK_OK","temp"=>50,"numErrors"=>0,"rotational"=>false]; echo count(evaluate_alerts([["key"=>"a","name"=>"A","reachable"=>true,"sections"=>["array"=>["state"=>"STARTED","disks"=>[$d]]]]],alert_config()));'; }
+[[ "$(ssd)" == 0 ]] && echo "ok   array SSD uses SSD limit" || { echo "FAIL array SSD judged as HDD"; fails=1; }
 check "uplinks only" "$M2" '"rx":2000,"tx":1000'
 check "history samples returned" "$M2" '"samples":[{'
 check "history file guarded" "$(head -1 "$T/data/metrics-history.php")" '<?php exit; ?>'

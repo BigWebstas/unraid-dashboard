@@ -102,7 +102,7 @@ if (str_starts_with($q, 'mutation')) {
         : ['data' => ['docker' => ['x' => ['state' => 'RUNNING']]]]);
     return;
 }
-$disk = fn($n, $t, $e = 0) => ['name' => $n, 'status' => 'DISK_OK', 'temp' => $t, 'numErrors' => $e, 'fsSize' => 8000000000, 'fsUsed' => 6100000000];
+$disk = fn($n, $t, $e = 0, $spins = true) => ['name' => $n, 'status' => 'DISK_OK', 'temp' => $t, 'numErrors' => $e, 'fsSize' => 8000000000, 'fsUsed' => 6100000000, 'rotational' => $spins];
 $data = match (true) {
     str_contains($q, 'info {') => ['info' => ['os' => ['uptime' => gmdate('c', time() - 400000)], 'versions' => ['core' => ['unraid' => '7.3.4']]]],
     str_contains($q, 'metrics') => ['metrics' => [
@@ -116,7 +116,7 @@ $data = match (true) {
         'network'     => array_map(fn($n) => ['name' => $n, 'bytesReceived' => '1000', 'bytesSent' => '500', 'lastUpdated' => gmdate('c')], ['lo', 'br0', 'br0.3', 'docker0', 'veth1']),
     ]],
     str_contains($q, 'array {') => ['array' => ['state' => 'STARTED', 'capacity' => ['kilobytes' => ['free' => '8500000000', 'used' => '24000000000', 'total' => '32500000000']],
-        'parities' => [$disk('parity', null)], 'disks' => [$disk('disk1', 34), $disk('disk2', 41, 3)], 'caches' => [$disk('cache', 58), $disk('nvme_ok', 50)],
+        'parities' => [$disk('parity', null)], 'disks' => [$disk('disk1', 34), $disk('disk2', 41, 3)], 'caches' => [$disk('cache', 58, 0, false), $disk('nvme_ok', 50, 0, false), $disk('hdd_pool', 47)],
         'parityCheckStatus' => ['status' => 'COMPLETED', 'date' => '2026-11-01T08:00:00Z', 'errors' => 0, 'progress' => 100, 'running' => false, 'paused' => false, 'speed' => '0', 'correcting' => false]]],
     str_contains($q, 'parityHistory') => ['parityHistory' => [
         ['date' => '2026-11-09T06:12:54.000Z', 'duration' => 35441, 'speed' => '112885838', 'status' => 'COMPLETED', 'errors' => 0],
@@ -127,8 +127,9 @@ $data = match (true) {
          'power' => ['loadPercentage' => 32, 'currentPower' => 240, 'nominalPower' => 750]],
     ]],
     str_contains($q, 'disks {') => ['disks' => [
-        ['device' => '/dev/sda', 'name' => 'WDC_1', 'smartStatus' => 'OK', 'temperature' => 34, 'isSpinning' => true],
-        ['device' => '/dev/sdb', 'name' => 'ST4000_BAD', 'smartStatus' => 'FAILED', 'temperature' => 41, 'isSpinning' => true],
+        ['device' => '/dev/sda', 'name' => 'WDC_1', 'type' => 'HD', 'smartStatus' => 'OK', 'temperature' => 34, 'isSpinning' => true],
+        ['device' => '/dev/sdb', 'name' => 'ST4000_BAD', 'type' => 'HD', 'smartStatus' => 'FAILED', 'temperature' => 41, 'isSpinning' => true],
+        ['device' => '/dev/sdc', 'name' => 'Micron_5200', 'type' => 'SSD', 'smartStatus' => 'OK', 'temperature' => 51, 'isSpinning' => true],
     ]],
     str_contains($q, 'logFiles {') => ['logFiles' => [
         ['name' => 'syslog', 'path' => '/var/log/syslog', 'size' => 24000, 'modifiedAt' => gmdate('c')],

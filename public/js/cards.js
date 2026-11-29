@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, untilClock, durationText, speedText, safeHttpUrl, meter, usage, tempText, section, table, noteDomId } from './dom.js?v=1.2.0';
-import { rowMenu } from './ui.js?v=1.2.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, untilClock, durationText, speedText, safeHttpUrl, meter, usage, tempText, isSsd, diskLimits, section, table, noteDomId } from './dom.js?v=1.3.0';
+import { rowMenu } from './ui.js?v=1.3.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
@@ -48,12 +48,12 @@ function arrayCard(s, a, parityHistory, ctx) {
 
   const thresholds = ctx.getThresholds();
   const disks = [
-    ...a.parities.map(d => ({ ...d, _cache: false })),
-    ...a.disks.map(d => ({ ...d, _cache: false })),
-    ...a.caches.map(d => ({ ...d, _cache: true })),
+    ...a.parities.map(d => ({ ...d, _ssd: isSsd(d, false) })),
+    ...a.disks.map(d => ({ ...d, _ssd: isSsd(d, false) })),
+    ...a.caches.map(d => ({ ...d, _ssd: isSsd(d, true) })),
   ];
-  const tCrit = d => d._cache ? (thresholds.cache_temp_crit ?? 65) : (thresholds.disk_temp_crit ?? 55);
-  const tWarn = d => d._cache ? (thresholds.cache_temp_warn ?? 55) : (thresholds.disk_temp_warn ?? 45);
+  const tWarn = d => diskLimits(thresholds, d._ssd)[0];
+  const tCrit = d => diskLimits(thresholds, d._ssd)[1];
   const isBad = d => d.numErrors > 0 || !['DISK_OK', 'DISK_NP', null].includes(d.status) || (d.temp && d.temp >= tCrit(d));
   const isWarn = d => !isBad(d) && d.temp && d.temp >= tWarn(d);
   const bad = disks.filter(isBad).length;
@@ -86,12 +86,10 @@ function smartCard(s, disks, ctx) {
   const failed = disks.filter(isBad).length;
   const okCount = disks.filter(d => String(d.smartStatus || '').toUpperCase() === 'OK').length;
   const t = ctx.getThresholds();
-  const temp = d => {
-    if (!d.temperature) return '–';
-    // The SMART query has no media type, so solid state is recognised by name.
-    const ssd = /nvme|ssd/i.test(`${d.device || ''} ${d.name || ''}`);
-    return tempText(d.temperature, ssd ? t.cache_temp_warn ?? 55 : t.disk_temp_warn ?? 45, ssd ? t.cache_temp_crit ?? 65 : t.disk_temp_crit ?? 55);
-  };
+  // Cached SMART results may predate the type field, so the name is the fallback.
+  const temp = d => d.temperature
+    ? tempText(d.temperature, ...diskLimits(t, isSsd(d, /nvme|ssd/i.test(`${d.device || ''} ${d.name || ''}`))))
+    : '–';
   const shown = ctx.problemsOnly() ? disks.filter(isBad) : disks;
   if (!shown.length) return null;
   return sec(ctx, s, 'smart', 'SMART health', failed ? `${failed} failed` : `${okCount}/${disks.length} OK`, failed,
@@ -498,7 +496,13 @@ export function serverCard(s, ctx) {
   card.dataset.server = s.key;
   const add = (...nodes) => card.append(...nodes.filter(Boolean));
   const only = ctx.problemsOnly();
-  if (d.metrics?.cpu) add(meter('CPU', d.metrics.cpu.percentTotal));
+  if (d.metrics?.cpu) {
+    const pct = d.metrics.cpu.percentTotal;
+    const limits = ctx.getThresholds();
+    const detail = s.cpu_temp === undefined ? undefined
+      : el('span', '', `${Math.round(pct)}% · `, tempText(s.cpu_temp, limits.cpu_temp_warn ?? 80, limits.cpu_temp_crit ?? 90));
+    add(meter('CPU', pct, detail));
+  }
   if (d.metrics?.memory) add(meter('Memory', d.metrics.memory.percentTotal));
   if (d.upsDevices?.length) add(upsCard(s, d.upsDevices, ctx));
   if (d.array) add(...arrayCard(s, d.array, d.parityHistory, ctx));

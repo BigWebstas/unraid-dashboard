@@ -92,9 +92,21 @@ export function flag(level) {
   return f;
 }
 
+// Solid state or spinning? Array and pool drives report `rotational`, SMART drives a `type`.
+export function isSsd(disk, fallback) {
+  if (typeof disk.rotational === 'boolean') return !disk.rotational;
+  if (disk.type) return /ssd|nvme/i.test(disk.type);
+  return fallback;
+}
+
+export function diskLimits(t, ssd) {
+  return ssd ? [t.cache_temp_warn ?? 55, t.cache_temp_crit ?? 65] : [t.disk_temp_warn ?? 45, t.disk_temp_crit ?? 55];
+}
+
+// A limit of 0 turns that level off.
 export function tempText(temp, warn, crit) {
   const t = Math.round(temp);
-  const level = temp >= crit ? 'bad' : temp >= warn ? 'warn' : '';
+  const level = crit && temp >= crit ? 'bad' : warn && temp >= warn ? 'warn' : '';
   return el('span', `num temp ${level || 'ok'}`, level ? `${level === 'bad' ? '✖' : '▲'} ${t}°C` : `${t}°C`);
 }
 

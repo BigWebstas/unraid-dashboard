@@ -13,7 +13,8 @@ PHP on IIS, talking to each server's built-in Unraid GraphQL API.
 public/      IIS site root (index.php, api.php, charts.js, app.js, js/*.js, PWA manifest + icon)
 app/         backend code (lib, unraid, alerts, ai), config.php, data/ (never served)
 tools/       setup-login.php, poll.php (CLI poller & digest), install-tasks.ps1 (Task Scheduler)
-tests/       bash tests/run.sh   (mock API & AI providers, no real servers touched)
+tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser UI; Node 22+
+             and Chrome/Chromium). Mock API & AI providers, no real servers touched
 ```
 
 ## Setup
@@ -49,8 +50,10 @@ tests/       bash tests/run.sh   (mock API & AI providers, no real servers touch
   switches paint immediately from server-side caches (`status-cache.php`, `metrics-history.php`),
   slow SMART/optional scopes cache for 10 minutes (`slow-cache.php`), and CPU sensor polling
   caches for 60 seconds (`temp-cache.php`) while disk temps come from fast array queries.
-- **Alerts**: Aggregates offline servers, CPU/memory/array capacity thresholds, separate HDD
-  (`disk_temp_warn/crit`) vs. SSD/NVMe cache (`cache_temp_warn/crit`) temp thresholds, SMART
+- **Alerts**: Aggregates offline servers, CPU/memory/array capacity thresholds, CPU temperature
+  (`cpu_temp_warn/crit`, default 80/90 °C, 0 turns a level off), separate HDD
+  (`disk_temp_warn/crit`) vs. SSD/NVMe (`cache_temp_warn/crit`) temp thresholds chosen by the
+  drive type Unraid reports, wherever the drive sits, SMART
   failures, UPS power/battery status, Docker port conflicts, parity errors, dead/unhealthy or
   stopped auto-start containers, crashed VMs, and unread Unraid warnings/alerts into a top
   banner with 1h/24h snoozing, per-server maintenance mode (`maint`), optional browser desktop
@@ -58,7 +61,7 @@ tests/       bash tests/run.sh   (mock API & AI providers, no real servers touch
 - **Health & Observability**: In-app **Config & API Scope Health** modal (`Health`), **Audit
   log** viewer with JSON export, **Global fleet search** (`/` or `Ctrl+K`), **Fleet summary
   strip**, installable **PWA**, and Light/Dark/Auto theme toggle.
-- **Working with the page**: refreshes keep ticked notifications, filter focus and table
+- **Working with the page**: long alert lists start with the five most severe; refreshes keep ticked notifications, filter focus and table
   scroll. Open sections, hidden graphs, hidden graph series and the **Problems only** view are
   remembered per browser. Summary tiles and alerts jump to the matching server section, search
   results take arrow keys and Enter, less common actions sit in `⋯` menus, and a banner

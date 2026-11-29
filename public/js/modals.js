@@ -1,5 +1,5 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.2.0';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.3.0';
 
 export function initModals(ctx) {
   // Confirm dialog
@@ -480,7 +480,8 @@ export function initModals(ctx) {
         { cells: ['Data dir / CA bundle', `${h.data_dir_writable ? 'writable' : 'NOT WRITABLE'} · CA bundle ${h.ca_bundle_present ? 'present' : 'system default'}`], bad: !h.data_dir_writable },
         { cells: ['Session timeouts', `${h.idle_minutes}m idle · ${h.max_hours}h max`] },
         { cells: ['CPU / Memory thresholds', `CPU ${a.cpu_warn}% / ${a.cpu_crit}% · RAM ${a.mem_warn}% / ${a.mem_crit}%`] },
-        { cells: ['HDD / Cache temp thresholds', `HDD ${a.disk_temp_warn}°C / ${a.disk_temp_crit}°C · Cache ${a.cache_temp_warn}°C / ${a.cache_temp_crit}°C`] },
+        { cells: ['CPU temp thresholds', `${a.cpu_temp_warn}°C / ${a.cpu_temp_crit}°C`] },
+        { cells: ['HDD / SSD temp thresholds', `HDD ${a.disk_temp_warn}°C / ${a.disk_temp_crit}°C · SSD ${a.cache_temp_warn}°C / ${a.cache_temp_crit}°C`] },
         { cells: ['Array / Webhook cooldown', `Array ${a.array_warn}% / ${a.array_crit}% · Cooldown ${a.cooldown_minutes}m`] },
         { cells: ['Webhooks / Quiet hours', `${a.webhooks_count} configured · quiet ${a.quiet_hours || 'off'}${a.in_quiet_hours ? ' (active now)' : ''} · AI filter ${a.ai_filter_webhooks ? 'on' : 'off'}`] },
         { cells: ['AI triage & assistant', h.ai?.enabled ? `${h.ai.provider} (${h.ai.model}) · auto-triage ${h.ai.auto_triage ? 'on' : 'off'}` : 'disabled'] },

@@ -234,6 +234,8 @@ function alert_config(): array
     $defaults = [
         'cpu_warn'           => 85,
         'cpu_crit'           => 95,
+        'cpu_temp_warn'      => 80, // °C; 0 turns the level off
+        'cpu_temp_crit'      => 90,
         'mem_warn'           => 85,
         'mem_crit'           => 95,
         'disk_temp_warn'     => 45,

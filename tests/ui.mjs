@@ -1,0 +1,345 @@
+// Browser tests for the dashboard UI, against the mock API: node tests/ui.mjs
+// Needs Node 22+, PHP with curl, and Chrome or Chromium (set CHROME to override). No npm packages.
+// Set UI_SCREENSHOT=path.png to save what the page looked like when a run fails.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const TMP = mkdtempSync(join(tmpdir(), 'unraid-ui-'));
+const TOKEN = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+const [WEB, MOCK, MOCK2] = [8890, 8891, 8892];
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const children = [];
+function run(cmd, args, env = {}) {
+  const child = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, ...env }, stdio: 'ignore' });
+  child.on('error', e => { console.error(`Cannot start ${cmd}: ${e.message}`); });
+  children.push(child);
+  return child;
+}
+
+// MOCK2 leaves its VMs unprotected so the VM controls can be exercised.
+writeFileSync(join(TMP, 'config.php'), `<?php return [
+  'username'=>'admin', 'password_hash'=>'unused', 'totp_secret'=>'JBSWY3DPEHPK3PXP',
+  'data_dir'=>'${TMP}/data', 'require_https'=>false,
+  'alerts'=>['webhooks'=>[['type'=>'generic','url'=>'http://127.0.0.1:${MOCK}/webhook']]],
+  'ai'=>['provider'=>'gemini','api_key'=>'test-gemini-key','base_url'=>'http://127.0.0.1:${MOCK}/gemini'],
+  'embed'=>['token'=>'${TOKEN}','read_only'=>false,'frame_ancestors'=>[]],
+  'servers'=>[
+    'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
+    'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
+    'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
+  ],
+];`);
+
+async function until(probe, ms = 8000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    let v;
+    try { v = await probe(); } catch { v = false; }
+    if (v || Date.now() > end) return v;
+    await wait(100);
+  }
+}
+
+function findChrome() {
+  const names = [process.env.CHROME, 'google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser'].filter(Boolean);
+  const found = names.find(n => spawnSync(n, ['--version']).status === 0);
+  if (!found) throw new Error('No Chrome or Chromium found; set CHROME to its path.');
+  return found;
+}
+
+let failures = 0, checks = 0, ws, cmd;
+const errors = [];
+function ok(name, passed, info) {
+  checks++;
+  if (!passed) failures++;
+  console.log(`${passed ? 'ok  ' : 'FAIL'} ${name}${passed || info === undefined ? '' : `: ${JSON.stringify(info)}`}`);
+}
+
+// Runs in the page before its scripts: no auto-refresh, and fetch can be counted or intercepted.
+const PAGE_HOOKS = `
+  localStorage.setItem('unraid-refresh-ms', '0');
+  window.__pending = 0; window.__loads = 0;
+  const real = window.fetch;
+  window.fetch = async (url, opts) => {
+    const status = !/view=/.test(String(url));
+    if (status) window.__pending++;
+    try {
+      const faked = window.__intercept?.(String(url), opts);
+      return await (faked || real(url, opts));
+    } finally {
+      if (status) { window.__pending--; window.__loads++; }
+    }
+  };`;
+
+async function connect() {
+  const profile = join(TMP, 'chrome');
+  const args = ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'];
+  // CI runners block Chrome's own sandbox; the only page loaded is our local one.
+  if (process.env.CI) args.unshift('--no-sandbox');
+  run(findChrome(), args);
+  const portFile = join(profile, 'DevToolsActivePort');
+  await until(() => existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n'), 20000);
+  const port = readFileSync(portFile, 'utf8').split('\n')[0];
+  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === 'page'), 10000);
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  let id = 0;
+  const pending = new Map();
+  ws.onmessage = m => {
+    const d = JSON.parse(m.data);
+    if (d.id) { pending.get(d.id)(d); pending.delete(d.id); }
+    if (d.method === 'Runtime.exceptionThrown') errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
+    if (d.method === 'Log.entryAdded' && d.params.entry.level === 'error') errors.push(`${d.params.entry.text} ${d.params.entry.url || ''}`);
+  };
+  cmd = (method, params = {}) => new Promise(resolve => { const i = ++id; pending.set(i, resolve); ws.send(JSON.stringify({ id: i, method, params })); });
+}
+
+async function js(expression) {
+  const r = await cmd('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  if (r.result.exceptionDetails) throw new Error(`${r.result.exceptionDetails.exception.description}\n  in: ${expression}`);
+  return r.result.result.value;
+}
+const eventually = (expression, ms) => until(() => js(expression), ms);
+const settled = () => until(async () => {
+  if (!await js(`window.__pending === 0 && /^Updated/.test(document.getElementById('updated')?.textContent || '')`)) return false;
+  await wait(400);
+  return js('window.__pending === 0');
+}, 20000);
+
+async function viewport(width, height, mobile = false) {
+  await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+}
+async function load() {
+  await cmd('Page.navigate', { url: `http://127.0.0.1:${WEB}/?token=${TOKEN}` });
+  await wait(300);
+  if (!await settled()) throw new Error('Dashboard did not finish loading');
+}
+// Real mouse events, so popover light-dismiss and focus behave as they do for a person.
+async function click(node) {
+  if (!await eventually(`!!(${node})`)) throw new Error(`Nothing to click: ${node}`);
+  await js(`(${node}).scrollIntoView({ block: 'center' })`);
+  await wait(100);
+  const [x, y] = await js(`(() => { const r = (${node}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) await cmd('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  await wait(200);
+}
+async function key(name, vk, text) {
+  await cmd('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: name, code: name, windowsVirtualKeyCode: vk, text });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: vk });
+  await wait(200);
+}
+const type = text => cmd('Input.insertText', { text });
+// Start a refresh without moving focus or closing menus, and wait for it to finish.
+async function refresh() {
+  const before = await js('window.__loads');
+  await js(`document.getElementById('refresh').dispatchEvent(new MouseEvent('click'))`);
+  await eventually(`window.__loads > ${before} && window.__pending === 0`);
+  await wait(300);
+}
+
+const Q = sel => `document.querySelector('${sel.replaceAll("'", "\\'")}')`;
+const byText = (sel, text) => `[...document.querySelectorAll('${sel}')].find(n => n.textContent.includes('${text}'))`;
+const menuFor = (server, name) => `[...document.querySelectorAll('[data-server=${server}] .menu-trigger')].find(b => b.getAttribute('aria-label').endsWith(' ${name}'))`;
+const wideTables = () => js(`[...document.querySelectorAll('details[open] .scroll')].filter(n => n.scrollWidth > n.clientWidth + 1).map(n => n.closest('details').dataset.key + ' ' + n.scrollWidth + '/' + n.clientWidth)`);
+
+async function tests() {
+  await viewport(1280, 900);
+  await load();
+  ok('cards render', await js(`document.querySelectorAll('#servers article').length`) === 3);
+
+  // Open sections are remembered
+  await click(Q('details[data-key="a-docker"] > summary'));
+  await click(Q('details[data-key="a-alerts"] > summary'));
+  await load();
+  ok('open sections persist', await js(`${Q('details[data-key="a-docker"]')}.open && ${Q('details[data-key="a-alerts"]')}.open`));
+
+  // A refresh keeps what the user is doing
+  const box = Q('[data-server=a] .note-check input');
+  const filter = Q('[data-server=a] .docker-tools input');
+  await click(box);
+  await click(filter);
+  await type('plex');
+  await js(`${filter}.setSelectionRange(2, 2); window.__old = ${Q('#server-a')}`);
+  await refresh();
+  ok('card rebuilt', await js(`window.__old !== ${Q('#server-a')}`));
+  ok('ticked notification survives refresh', await js(`${box}.checked`));
+  ok('filter focus and caret survive refresh', await js(`document.activeElement === ${filter} && ${filter}.value === 'plex' && ${filter}.selectionStart === 2`));
+  await js(`${filter}.value = ''; ${filter}.dispatchEvent(new Event('input'))`);
+
+  // Row menus
+  const plex = menuFor('a', 'plex');
+  await click(plex);
+  ok('row menu opens', await js(`!!document.querySelector('.rowmenu:popover-open')`));
+  await js(`window.__old = ${Q('#server-a')}`);
+  await refresh();
+  ok('refresh waits while a row menu is open', await js(`window.__old === ${Q('#server-a')} && !!document.querySelector('.rowmenu:popover-open')`));
+  await key('Escape', 27);
+  ok('held refresh applies when the menu closes', await eventually(`window.__old !== ${Q('#server-a')}`));
+  ok('protected container offers no controls', await js(`[...document.querySelectorAll('[data-server=a] tr[data-row="a:1"] button')].every(b => !/^(start|stop|restart|update)$/.test(b.textContent))`));
+
+  // Confirmations, busy state and toasts
+  await click(plex);
+  await click(byText('.rowmenu:popover-open button', 'stop'));
+  ok('confirm button names the action', await js(`${Q('#confirm-yes')}.textContent`) === 'Stop container');
+  await js(`window.__intercept = (url, opts) => {
+    if (opts?.method !== 'POST') return;
+    window.__intercept = null;
+    return new Promise(resolve => { window.__release = () => resolve(new Response('{"message":"plex: stop done"}')); });
+  }`);
+  await click(Q('#confirm-yes'));
+  ok('originating button shows busy', await js(`${plex}.getAttribute('aria-busy')`) === 'true');
+  await refresh();
+  ok('busy state survives refresh', await js(`${plex}.getAttribute('aria-busy')`) === 'true');
+  await js('window.__release()');
+  ok('busy state released', await eventually(`!${plex}.hasAttribute('aria-busy') && !${plex}.disabled`));
+  ok('success toast shown', await eventually(`document.getElementById('toasts').textContent.includes('stop done')`));
+  ok('success toast fades', await eventually(`!document.querySelector('.toast')`, 9000));
+  await js(`window.__intercept = (url, opts) => opts?.method === 'POST' ? Promise.resolve(new Response('{"error":"boom"}', { status: 500 })) : undefined`);
+  await click(Q('[data-server=a] .notes li > button'));
+  await wait(6000);
+  ok('error toast stays', await js(`!!document.querySelector('.toast.bad')?.textContent.includes('boom')`));
+  await click(Q('.toast button'));
+  await js('window.__intercept = null');
+
+  // VM controls
+  await click(Q('details[data-key="c-vms"] > summary'));
+  const vm = menuFor('c', 'pfsense');
+  await click(vm);
+  ok('running VM keeps stop visible, rest in menu', await js(`(() => {
+    const row = ${vm}.closest('tr');
+    const visible = [...row.querySelectorAll('.actions > button')].map(b => b.textContent);
+    const menu = [...row.querySelectorAll('.rowmenu button')].map(b => b.textContent);
+    return visible.join() === 'stop' && menu.join() === 'pause,reboot,reset,force stop';
+  })()`));
+  await click(byText('.rowmenu:popover-open button', 'force stop'));
+  ok('destructive confirm is marked', await js(`${Q('#confirm-yes')}.classList.contains('danger') && ${Q('#confirm-yes')}.textContent === 'Force stop VM'`));
+  await click(Q('#confirm-no'));
+
+  // Header menu
+  await click(Q('#more-open'));
+  await click(Q('#theme-toggle'));
+  ok('theme toggle keeps menu open', await js(`${Q('#more-menu')}.matches(':popover-open') && ${Q('#theme-toggle')}.textContent === 'Theme: dark'`));
+  await click(Q('#audit-open'));
+  ok('menu item opens its dialog and closes the menu', await js(`${Q('#audit-dialog')}.open && !${Q('#more-menu')}.matches(':popover-open')`));
+  await click(Q('#audit-close'));
+
+  // Graphs
+  const chartsHidden = `getComputedStyle(${Q('#charts')}).display === 'none'`;
+  await click(Q('#graphs-toggle'));
+  ok('graphs hide', await js(chartsHidden));
+  await load();
+  ok('hidden graphs stay hidden', await js(chartsHidden));
+  await click(Q('#graphs-toggle'));
+  const limitsOn = title => `[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === '${title}').querySelectorAll('.limit').length`;
+  ok('disk temperature limit lines', await eventually(`${limitsOn('Hottest disk temp')} === 3`));
+  ok('CPU temperature limit lines', await eventually(`${limitsOn('CPU temperature')} === 2`));
+  await click(Q('.legend-btn'));
+  ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
+  await js('window.__legend = document.activeElement');
+  await wait(6000); // one live redraw
+  ok('legend focus survives redraw', await js(`document.activeElement === window.__legend && window.__legend.matches('.legend-btn')`));
+  await click(Q('.legend-btn'));
+
+  // Jumping from the summary and alerts
+  await js(`localStorage.removeItem('unraid-open-sections')`);
+  await load();
+  await click(byText('button.fleet-tile', 'Hottest'));
+  ok('summary tile opens disks', await eventually(`!!document.querySelector('details[data-key$="-disks"][open]')`));
+  await click(byText('.alert-link', 'SMART'));
+  ok('alert opens its section', await eventually(`!!document.querySelector('details[data-key$="-smart"][open]')`));
+  ok('usage bars drawn', await js(`document.querySelectorAll('.usage meter').length > 0`));
+  const tempIn = (section, row) => `document.querySelector('details[data-key="a-${section}"] tr[data-row="${row}"] .temp').className`;
+  ok('SSD judged by SSD limit', (await js(tempIn('smart', '/dev/sdc'))).includes('ok'));
+  ok('HDD pool judged by HDD limit', (await js(tempIn('disks', 'hdd_pool'))).includes('warn'));
+  ok('CPU temperature on server card', await js(`document.querySelector('#server-a .meter .temp')?.textContent === '69°C'`));
+
+  // Long alert list
+  const alertRows = `document.querySelectorAll('.alert-list > li').length`;
+  ok('long alert list starts short', await js(alertRows) === 5);
+  await click(Q('.alert-more'));
+  const total = await js(alertRows);
+  ok('show all reveals every alert', total > 5, total);
+  await load();
+  ok('expanded alert list is remembered', await js(alertRows) === total);
+  await click(Q('.alert-more'));
+  ok('alert list collapses again', await js(alertRows) === 5);
+
+  // Problems only
+  await click(Q('#problems-toggle'));
+  ok('problems view hides healthy rows', await js(`(() => {
+    const a = document.getElementById('server-a');
+    const rows = [...a.querySelectorAll('details[data-key="a-disks"] tr[data-row]')];
+    return !a.querySelector('details[data-key="a-plugins"]') && rows.length > 0 && rows.every(r => r.className);
+  })()`));
+
+  // Search by keyboard, jumping to something the problems view hides
+  const selected = `document.querySelector('.search-hit[aria-selected=true]')?.id`;
+  await click(Q('#fleet-search'));
+  await type('disk1');
+  ok('first search hit selected', await eventually(`${selected} === 'search-hit-0'`));
+  await key('ArrowDown', 40);
+  ok('arrow key moves selection', await js(selected) === 'search-hit-1');
+  await key('Enter', 13, '\r');
+  ok('Enter jumps and leaves problems view', await eventually(`${Q('#problems-toggle')}.getAttribute('aria-pressed') === 'false' && ${Q('#fleet-results')}.hidden`));
+  ok('problems view does not remember forced sections', !(await js(`localStorage.getItem('unraid-open-sections') || ''`)).includes('docker'));
+
+  // Stale data
+  await js(`window.__intercept = url => /view=/.test(url) ? undefined : Promise.reject(new Error('offline'))`);
+  await refresh();
+  ok('one failed refresh is not stale', await js(`${Q('#stale')}.hidden`));
+  await refresh();
+  ok('two failed refreshes mark data stale', await js(`!${Q('#stale')}.hidden && document.body.classList.contains('stale')`));
+  await js('window.__intercept = null');
+  await click(Q('#stale-retry'));
+  ok('stale banner clears on recovery', await eventually(`${Q('#stale')}.hidden && !document.body.classList.contains('stale')`));
+
+  // Layout
+  await js(`localStorage.setItem('unraid-open-sections', '["a-docker","a-disks","c-vms"]')`);
+  await load();
+  let wide = await wideTables();
+  ok('no sideways table scroll on desktop', wide.length === 0, wide);
+  await viewport(390, 844, true);
+  await load();
+  wide = await wideTables();
+  ok('no sideways table scroll on a phone', wide.length === 0, wide);
+  ok('no page overflow on a phone', await js('document.documentElement.scrollWidth <= 390'));
+
+  // The "offline" and HTTP 500 faults above are faked in the page, so nothing real should be logged.
+  ok('no browser errors', errors.length === 0, errors);
+}
+
+try {
+  for (const port of [MOCK, MOCK2]) run('php', ['-S', `127.0.0.1:${port}`, 'tests/mock_unraid.php']);
+  // A leftover server on one of these ports would silently be tested instead.
+  const web = run('php', ['-S', `127.0.0.1:${WEB}`, '-t', 'public'], { UNRAID_DASH_CONFIG: join(TMP, 'config.php'), PHP_CLI_SERVER_WORKERS: '4' });
+  await wait(1000);
+  if (web.exitCode !== null) throw new Error(`Port ${WEB} is not available`);
+  await connect();
+  await cmd('Runtime.enable');
+  await cmd('Log.enable');
+  await cmd('Page.enable');
+  await cmd('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_HOOKS });
+  await tests();
+} catch (e) {
+  failures++;
+  console.log(`FAIL stopped early: ${e.message}`);
+} finally {
+  if (failures && process.env.UI_SCREENSHOT && cmd) {
+    const r = await cmd('Page.captureScreenshot');
+    writeFileSync(process.env.UI_SCREENSHOT, Buffer.from(r.result.data, 'base64'));
+  }
+  ws?.close();
+  // PHP workers outlive a plain kill of their parent.
+  for (const c of children) {
+    spawnSync('pkill', ['-P', String(c.pid)]);
+    c.kill();
+  }
+  await wait(500);
+  rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+console.log(`${checks} checks, ${failures} failed`);
+process.exit(failures ? 1 : 0);

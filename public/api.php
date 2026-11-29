@@ -129,6 +129,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
             'cpu_crit'           => $alertsCfg['cpu_crit'],
             'mem_warn'           => $alertsCfg['mem_warn'],
             'mem_crit'           => $alertsCfg['mem_crit'],
+            'cpu_temp_warn'      => $alertsCfg['cpu_temp_warn'],
+            'cpu_temp_crit'      => $alertsCfg['cpu_temp_crit'],
             'disk_temp_warn'     => $alertsCfg['disk_temp_warn'],
             'disk_temp_crit'     => $alertsCfg['disk_temp_crit'],
             'cache_temp_warn'    => $alertsCfg['cache_temp_warn'],
@@ -208,6 +210,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         ],
         'webhooks'   => count(is_array($cfg['webhooks'] ?? null) ? $cfg['webhooks'] : []),
         'thresholds' => [
+            'cpu_temp_warn'   => $cfg['cpu_temp_warn'],
+            'cpu_temp_crit'   => $cfg['cpu_temp_crit'],
             'disk_temp_warn'  => $cfg['disk_temp_warn'],
             'disk_temp_crit'  => $cfg['disk_temp_crit'],
             'cache_temp_warn' => $cfg['cache_temp_warn'],

@@ -26,9 +26,11 @@ return [
         'cpu_crit'         => 95,
         'mem_warn'         => 85,
         'mem_crit'         => 95,
-        'disk_temp_warn'     => 45,   // °C for spinning parity/array HDDs
+        'cpu_temp_warn'      => 80,   // °C CPU temperature; 0 turns the level off
+        'cpu_temp_crit'      => 90,
+        'disk_temp_warn'     => 45,   // °C for spinning drives, in the array or a pool
         'disk_temp_crit'     => 55,
-        'cache_temp_warn'    => 55,   // °C for SSD/NVMe cache pools
+        'cache_temp_warn'    => 55,   // °C for SSD/NVMe drives, in the array or a pool
         'cache_temp_crit'    => 65,
         'array_warn'         => 85,
         'array_crit'         => 95,

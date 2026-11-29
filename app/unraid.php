@@ -6,12 +6,12 @@ const SECTIONS = [
     'system'         => '{ info { os { uptime } versions { core { unraid } } } }',
     'metrics'        => '{ metrics { cpu { percentTotal } memory { percentTotal total available } } }',
     'array'          => '{ array { state capacity { kilobytes { free used total } }
-        parities { name status temp numErrors }
-        disks { name status temp numErrors fsSize fsUsed }
-        caches { name status temp numErrors fsSize fsUsed }
+        parities { name status temp numErrors rotational }
+        disks { name status temp numErrors fsSize fsUsed rotational }
+        caches { name status temp numErrors fsSize fsUsed rotational }
         parityCheckStatus { status date errors progress running paused speed correcting } } }',
     'parity_history' => '{ parityHistory { date duration speed status errors } }',
-    'disks'          => '{ disks { device name smartStatus temperature isSpinning } }',
+    'disks'          => '{ disks { device name type smartStatus temperature isSpinning } }',
     'ups'            => '{ upsDevices { id name model status battery { chargeLevel estimatedRuntime health } power { loadPercentage currentPower nominalPower } } }',
     'flash'          => '{ flash { id vendor product } }',
     'plugins'        => '{ plugins { name version } }',
@@ -525,7 +525,25 @@ function status_all(array $servers, bool $refreshSlow = false): array
             unset($v);
         }
     }
-    return array_values($out);
+    unset($s);
+    return attach_cpu_temps(array_values($out));
+}
+
+/**
+ * Add the latest CPU temperature collected by graph polling, so status refreshes never wait on
+ * the slow sensor query. Readings older than 5 minutes are left out.
+ */
+function attach_cpu_temps(array $status): array
+{
+    $cache = read_data_file('temp-cache.php', ['servers' => []]);
+    foreach ($status as &$s) {
+        $t = $cache['servers'][$s['key']] ?? null;
+        if (!empty($s['reachable']) && isset($t['cpu_temp'], $t['at']) && time() - (int) $t['at'] < 300) {
+            $s['cpu_temp'] = $t['cpu_temp'];
+        }
+    }
+    unset($s);
+    return $status;
 }
 
 /**

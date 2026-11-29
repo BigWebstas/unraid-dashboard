@@ -1,8 +1,11 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, untilClock, noteDomId } from './dom.js?v=1.2.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, untilClock, noteDomId } from './dom.js?v=1.3.0';
+import { stored, store } from './ui.js?v=1.3.0';
 
 const NOTIFY_KEY = 'unraid-desktop-alerts';
 let showSnoozed = false;
+const ALERT_LIMIT = 5;
+let showAll = stored('unraid-alerts-expanded', false) === true;
 let activeTriageCat = null;
 let knownAlerts = null;
 let desktopAlerts = false;
@@ -56,7 +59,7 @@ export function renderFleetSummary(fleetBox, servers, alerts, thresholds, jump) 
   }
   const online = servers.filter(s => s.reachable).length;
   let totalKb = 0, freeKb = 0, cRun = 0, cTotal = 0, cUpd = 0, peakCpu = null, peakMem = null;
-  let hotTemp = 0, hotSrv = '', hotIsCache = false;
+  let hotTemp = 0, hotSrv = '', hotIsSsd = false;
   // Where each tile leads: the server that best explains its number.
   let fullest = null, fullestPct = -1, dockerSrv = null, dockerScore = -1, cpuSrv = null, cpuTop = -1, hotKey = null;
   for (const s of servers) {
@@ -87,16 +90,15 @@ export function renderFleetSummary(fleetBox, servers, alerts, thresholds, jump) 
       peakMem = peakMem === null ? v : Math.max(peakMem, v);
     }
     for (const dk of [...(d.array?.parities || []), ...(d.array?.disks || [])]) {
-      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotKey = s.key; hotSrv = s.name; hotIsCache = false; }
+      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotKey = s.key; hotSrv = s.name; hotIsSsd = isSsd(dk, false); }
     }
     for (const dk of d.array?.caches || []) {
-      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotKey = s.key; hotSrv = `${s.name} cache`; hotIsCache = true; }
+      if ((dk.temp || 0) > hotTemp) { hotTemp = dk.temp; hotKey = s.key; hotSrv = `${s.name} cache`; hotIsSsd = isSsd(dk, true); }
     }
   }
   const activeAlerts = (alerts || []).filter(a => !a.snoozed_until);
   const critAlerts = activeAlerts.filter(a => a.severity === 'crit').length;
-  const hotCrit = hotIsCache ? (thresholds.cache_temp_crit ?? 65) : (thresholds.disk_temp_crit ?? 55);
-  const hotWarn = hotIsCache ? (thresholds.cache_temp_warn ?? 55) : (thresholds.disk_temp_warn ?? 45);
+  const [hotWarn, hotCrit] = diskLimits(thresholds, hotIsSsd);
 
   const tile = (label, value, sub, cls, go) => {
     const t = el(go ? 'button' : 'div', `fleet-tile ${cls || ''}`,
@@ -276,7 +278,26 @@ export function renderAlerts(alertsBox, alerts, servers, ctx) {
     el('strong', crits ? 'bad' : warns ? 'warn' : 'muted', summaryParts.length ? `Alerts · ${summaryParts.join(' · ')}` : 'AI Notification Triage'),
     controls);
 
-  const shown = showSnoozed ? [...activeAlerts, ...snoozedAlerts] : activeAlerts;
+  // A long list pushes the servers off screen, so start with the most severe few.
+  const long = activeAlerts.length > ALERT_LIMIT + 1;
+  const top = long && !showAll ? activeAlerts.slice(0, ALERT_LIMIT) : activeAlerts;
+  const shown = showSnoozed ? [...top, ...snoozedAlerts] : top;
+  let more = null;
+  if (long) {
+    const hidden = activeAlerts.slice(top.length);
+    const hiddenCrit = hidden.filter(a => a.severity === 'crit').length;
+    const parts = [hiddenCrit && `${hiddenCrit} critical`, hidden.length - hiddenCrit && `${hidden.length - hiddenCrit} warning${hidden.length - hiddenCrit === 1 ? '' : 's'}`].filter(Boolean);
+    more = el('button', 'small alert-more', showAll ? 'Show fewer alerts' : `Show all ${activeAlerts.length} alerts (${parts.join(', ')} hidden)`);
+    more.type = 'button';
+    more.dataset.fk = 'alerts-more';
+    more.setAttribute('aria-expanded', String(showAll));
+    more.addEventListener('click', () => {
+      showAll = !showAll;
+      store('unraid-alerts-expanded', showAll);
+      renderAlerts(alertsBox, alerts, servers, ctx);
+      alertsBox.querySelector('.alert-more')?.focus();
+    });
+  }
   const list = shown.length ? el('ul', 'alert-list', ...shown.map(a => {
     const snoozed = Boolean(a.snoozed_until);
     const pillText = a.in_maintenance ? `maint til ${untilClock(a.snoozed_until)}` : snoozed ? `snoozed til ${untilClock(a.snoozed_until)}` : a.severity;
@@ -319,5 +340,5 @@ export function renderAlerts(alertsBox, alerts, servers, ctx) {
   })) : null;
 
   alertsBox.className = crits ? 'alerts-panel crit' : warns ? 'alerts-panel warn' : 'alerts-panel';
-  alertsBox.replaceChildren(...[head, list, triageNode].filter(Boolean));
+  alertsBox.replaceChildren(...[head, list, more, triageNode].filter(Boolean));
 }

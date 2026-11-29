@@ -14,6 +14,9 @@ jobs:
         with:
           php-version: '8.3'
           extensions: curl
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Lint PHP, JS modules, and manifest
         run: |
           for f in app/*.php public/*.php tools/*.php tests/*.php; do php -l "$f"; done
@@ -21,3 +24,6 @@ jobs:
           php -r 'json_decode(file_get_contents("public/manifest.json"), true, 512, JSON_THROW_ON_ERROR);'
       - name: Run end-to-end mock test suite
         run: bash tests/run.sh
+      - name: Run browser UI tests
+        run: node tests/ui.mjs
+        timeout-minutes: 5

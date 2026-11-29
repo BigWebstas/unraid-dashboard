@@ -1,9 +1,9 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.2.0';
-import { initModals } from './js/modals.js?v=1.2.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.2.0';
-import { serverCard } from './js/cards.js?v=1.2.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.2.0';
+import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.3.0';
+import { initModals } from './js/modals.js?v=1.3.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.3.0';
+import { serverCard } from './js/cards.js?v=1.3.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.3.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -30,7 +30,7 @@ const noteSelected = new Map();
 const RATE_KEY = 'unraid-refresh-ms';
 const THEME_KEY = 'unraid-theme';
 
-let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, cache_temp_crit: 65, array_warn: 85, array_crit: 95 };
+let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, cache_temp_crit: 65, cpu_temp_warn: 80, cpu_temp_crit: 90, array_warn: 85, array_crit: 95 };
 let problemsOnly = stored('unraid-problems-only', false) === true;
 let failures = 0, dataTime = 0, renderPending = false;
 let aiInfo = { enabled: false, auto_triage: false, provider: '', model: '' };
