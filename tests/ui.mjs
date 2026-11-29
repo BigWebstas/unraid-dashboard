@@ -369,6 +369,10 @@ async function tests() {
   await load();
   wide = await wideTables();
   ok('no sideways table scroll on a phone', wide.length === 0, wide);
+  // Other systems have wider fonts than this one; leave room for them.
+  await js(`document.body.style.fontFamily = '"DejaVu Sans", Verdana, sans-serif'; document.body.style.letterSpacing = '0.03em'`);
+  wide = await wideTables();
+  ok('no sideways table scroll on a phone with a wide font', wide.length === 0, wide);
   ok('no page overflow on a phone', await js('document.documentElement.scrollWidth <= 390'));
 
   // The "offline" and HTTP 500 faults above are faked in the page, so nothing real should be logged.

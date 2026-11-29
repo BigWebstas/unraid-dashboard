@@ -110,7 +110,6 @@ dialog.logs-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
   #updated { margin-left: 0; font-size: 12px; }
   .fleet-strip { grid-template-columns: repeat(2, 1fr); }
   th, td { padding-left: 3px; padding-right: 3px; }
-  .usage meter { width: 44px; }
 }
 .login { display: grid; place-items: center; min-height: 80vh; }
 .login form { display: grid; gap: 12px; width: min(100%, 320px); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
@@ -227,3 +226,7 @@ svg text.limit-label.crit { fill: var(--bad); }
 article { scroll-margin-top: 48px; }
 article.flash, details.flash, .meter.flash { animation: note-flash 1.6s ease-out; border-radius: 6px; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } .flash, .notes li.flash { animation-duration: 0.01s; } button[aria-busy="true"]::before { animation: none; } }
+@media (max-width: 640px) {
+  .usage { flex-direction: column; align-items: flex-start; gap: 0; }
+  .usage meter { width: 40px; }
+}

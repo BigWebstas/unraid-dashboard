@@ -51,7 +51,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.5.0">
+<link rel="stylesheet" href="style.css?v=1.5.1">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
