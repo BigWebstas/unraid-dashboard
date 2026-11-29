@@ -103,6 +103,13 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
   `https://unraid.webstas.net/?token=YOUR_TOKEN`. Token auth uses the `X-Auth-Token` header
   (no cross-site cookies required, works in Safari/Chrome/HA mobile apps) and strips `?token=`
   from the URL bar immediately after load.
+- **Active Directory / LDAP login (optional)**: Enable the `ldap` block in `app/config.php`
+  with your DC `url` (`ldaps://dc01.home.local:636` or `ldap://...:389` with `'start_tls' => true`),
+  `upn_suffix` (e.g. `'home.local'`) or `domain_netbios`, and optionally `base_dn` + `allowed_group`
+  (supports nested AD groups via `LDAP_MATCHING_RULE_IN_CHAIN`). AD users sign in with username +
+  password only while the local `username` + TOTP stays active as a break-glass fallback. Requires
+  PHP's `ldap` extension (`extension=ldap` in `php.ini` on Windows IIS) and can be verified from CLI
+  with `php tools/test-ldap.php <username>`.
 - **AI notification triage (optional)**: Configure `ai` in `app/config.php` with
   `'provider' => 'gemini'` or `'claude'`, `'api_key' => '...'`, and an optional `'model'`
   override (defaults: `gemini-2.5-flash` / `claude-sonnet-4-5`). Automatically triages new

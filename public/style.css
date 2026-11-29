@@ -159,6 +159,7 @@ dialog.logs-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
 .login { display: grid; place-items: center; min-height: 80vh; }
 .login form { display: grid; gap: 12px; width: min(100%, 320px); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
 .login label { display: grid; gap: 4px; }
+.login-hint { margin: 0; font-size: 12px; }
 #charts-wrap { margin-bottom: 16px; }
 #charts { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); align-items: start; opacity: 1; transform: translateY(0); transition: opacity 140ms ease, transform 140ms var(--ease), display 140ms allow-discrete; }
 @starting-style { #charts { opacity: 0; transform: translateY(-6px); } }

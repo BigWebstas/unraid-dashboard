@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/ldap.php';
 
 function config(): array
 {
@@ -179,10 +180,11 @@ function logged_in(): bool
     }
     $c = config();
     $now = time();
-    // A changed password or TOTP secret ends existing sessions.
+    $auth = is_string($_SESSION['auth'] ?? null) ? $_SESSION['auth'] : 'local';
+    // A changed password, TOTP secret, or LDAP config ends existing sessions.
     $expired = $now - $_SESSION['seen'] > ($c['idle_minutes'] ?? 30) * 60
         || $now - $_SESSION['since'] > ($c['max_hours'] ?? 8) * 3600
-        || !hash_equals($_SESSION['stamp'], credential_stamp());
+        || !hash_equals((string) ($_SESSION['stamp'] ?? ''), credential_stamp($auth));
     if ($expired) {
         $_SESSION = [];
         return false;
@@ -190,8 +192,20 @@ function logged_in(): bool
     return true;
 }
 
-function credential_stamp(): string
+function credential_stamp(string $auth = 'local'): string
 {
+    if ($auth === 'ldap') {
+        $l = ldap_config();
+        return hash('sha256', implode('|', [
+            'ldap',
+            $l['enabled'] ? '1' : '0',
+            $l['url'],
+            $l['base_dn'],
+            $l['allowed_group'],
+            $l['upn_suffix'],
+            $l['domain_netbios'],
+        ]));
+    }
     return hash('sha256', config()['password_hash'] . '|' . config()['totp_secret']);
 }
 
@@ -541,11 +555,55 @@ function totp(string $secret, int $counter): string
 function attempt_login(string $user, string $password, string $code): ?string
 {
     $c = config();
-    if (empty($c['password_hash']) || strlen(base32_decode_str($c['totp_secret'] ?? '')) < 16) {
+    $ldap = ldap_config();
+    $localReady = !empty($c['password_hash']) && strlen(base32_decode_str($c['totp_secret'] ?? '')) >= 16;
+    if (!$localReady && !$ldap['enabled']) {
         return 'Login is not set up. Run tools/setup-login.php.';
     }
+    $userTrim = trim($user);
+    // The local break-glass username always authenticates locally with TOTP so LDAP can never bypass 2FA for it.
+    $isLocalUser = $localReady && is_string($c['username'] ?? null) && $c['username'] !== '' && hash_equals($c['username'], $userTrim);
+    $useLdap = $ldap['enabled'] && !$isLocalUser;
     $ip = $_SERVER['REMOTE_ADDR'] ?? '-';
-    $result = with_state(function (array &$s) use ($c, $user, $password, $code, $ip) {
+
+    if ($useLdap) {
+        $locked = with_state(function (array &$s) use ($ip): bool {
+            $now = time();
+            $s['fails'] = array_values(array_filter($s['fails'], fn($f) => $now - $f[0] < 900));
+            $mine = count(array_filter($s['fails'], fn($f) => $f[1] === $ip));
+            return $mine >= 5 || count($s['fails']) >= 30;
+        });
+        if ($locked) {
+            audit('login locked method=ldap user=' . substr($userTrim, 0, 40));
+            return 'Too many failed attempts. Try again in 15 minutes.';
+        }
+        $res = ldap_authenticate($userTrim, $password);
+        if (!$res['ok']) {
+            with_state(function (array &$s) use ($ip): void {
+                $now = time();
+                $s['fails'] = array_values(array_filter($s['fails'], fn($f) => $now - $f[0] < 900));
+                $s['fails'][] = [$now, $ip];
+            });
+            $reason = $res['reason'] ?: 'bad';
+            audit("login $reason method=ldap user=" . substr($userTrim, 0, 40));
+            return 'Sign-in failed.';
+        }
+        session_regenerate_id(true);
+        $_SESSION = [
+            'user'  => $res['user'],
+            'auth'  => 'ldap',
+            'since' => time(),
+            'seen'  => time(),
+            'stamp' => credential_stamp('ldap'),
+        ];
+        audit('login ok method=ldap user=' . substr($res['user'], 0, 40));
+        return null;
+    }
+
+    if (!$localReady) {
+        return 'Sign-in failed.';
+    }
+    $result = with_state(function (array &$s) use ($c, $userTrim, $password, $code, $ip) {
         $now = time();
         $s['fails'] = array_values(array_filter($s['fails'], fn($f) => $now - $f[0] < 900));
         $mine = count(array_filter($s['fails'], fn($f) => $f[1] === $ip));
@@ -553,7 +611,7 @@ function attempt_login(string $user, string $password, string $code): ?string
             return 'locked';
         }
         $passOk = password_verify($password, $c['password_hash']);
-        $userOk = hash_equals($c['username'], $user);
+        $userOk = hash_equals($c['username'], $userTrim);
         $matched = 0;
         $step = intdiv($now, 30);
         foreach ([$step - 1, $step, $step + 1] as $n) {
@@ -569,11 +627,17 @@ function attempt_login(string $user, string $password, string $code): ?string
         return 'bad';
     });
     if ($result !== 'ok') {
-        audit("login $result user=" . substr($user, 0, 40));
+        audit("login $result user=" . substr($userTrim, 0, 40));
         return $result === 'locked' ? 'Too many failed attempts. Try again in 15 minutes.' : 'Sign-in failed.';
     }
     session_regenerate_id(true);
-    $_SESSION = ['user' => $user, 'since' => time(), 'seen' => time(), 'stamp' => credential_stamp()];
-    audit("login ok user=$user");
+    $_SESSION = [
+        'user'  => $userTrim,
+        'auth'  => 'local',
+        'since' => time(),
+        'seen'  => time(),
+        'stamp' => credential_stamp('local'),
+    ];
+    audit("login ok user=$userTrim");
     return null;
 }

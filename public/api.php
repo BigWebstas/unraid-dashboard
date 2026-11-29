@@ -134,6 +134,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
     $alertsCfg = alert_config();
     $ai = ai_config();
     $cortex = cortex_config();
+    $ldap = ldap_config();
     $dataDir = $c['data_dir'] ?? '';
     header('Content-Type: application/json');
     echo json_encode([
@@ -184,6 +185,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
         'cortex'            => [
             'enabled' => $cortex['enabled'],
             'can_ack' => $cortex['can_ack'],
+        ],
+        'ldap'              => [
+            'enabled'          => $ldap['enabled'],
+            'extension_loaded' => extension_loaded('ldap'),
+            'group_restricted' => $ldap['allowed_group'] !== '',
+            'start_tls'        => $ldap['start_tls'],
+            'nested_groups'    => $ldap['nested_groups'],
         ],
         'servers'           => probe_server_scopes($servers),
     ]);

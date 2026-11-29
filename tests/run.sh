@@ -171,6 +171,7 @@ check "maintenance mode end" "$(post "$TOKEN" '{"server":"a","action":"server_ma
 H=$(c "$U/api.php?view=health")
 check "health endpoint data_dir" "$H" '"data_dir_writable":true'
 check "health endpoint scopes" "$H" '"docker":"ok"'
+check "health endpoint ldap status" "$H" '"ldap":{"enabled":false,'
 [[ "$H" != *test-key* && "$H" != *test-gemini-key* && "$H" != *test-cortex-api-token* && "$H" != *test-cortex-admin-token* && "$H" != *127.0.0.1:8791/webhook* && "$H" != *0123456789abcdef0123456789abcdef* ]] && echo "ok   health leaks no secrets" || { echo "FAIL health leaked secret"; fails=1; }
 check "cortex status advertised" "$S" '"cortex":{"enabled":true,"can_ack":true'
 [[ "$S" != *test-cortex-api-token* && "$S" != *test-cortex-admin-token* ]] && echo "ok   cortex tokens not leaked" || { echo "FAIL cortex token leaked"; fails=1; }
@@ -461,6 +462,65 @@ rm "$T/jar"
 check "code replay refused" "$(login 'correct horse battery' "$CODE")" "Sign-in failed"
 for _ in 1 2 3; do login nope 000000 >/dev/null; done
 check "lockout" "$(login nope 000000)" "Too many failed attempts"
+
+# Active Directory / LDAP login unit & security checks (isolated config with mock bind hook).
+mkdir -p "$T/ldap-data"
+cat >"$T/ldap-config.php" <<EOF
+<?php return [
+    'username'=>'admin', 'password_hash'=>'$HASH', 'totp_secret'=>'$SECRET',
+    'data_dir'=>'$T/ldap-data', 'require_https'=>false,
+    'ldap'=>[
+        'enabled'=>true, 'url'=>'ldaps://dc01.home.local:636', 'upn_suffix'=>'home.local',
+        'base_dn'=>'DC=home,DC=local', 'allowed_group'=>'CN=Unraid Admins,OU=Groups,DC=home,DC=local',
+        'nested_groups'=>true,
+        '_mock_auth'=>function(array \$ident, string \$pass, array \$cfg): array {
+            if (\$ident['bind'] === 'alice@home.local' && \$pass === 'ad-secret-pass') {
+                return ['ok'=>true, 'user'=>'alice', 'reason'=>'ok', 'detail'=>'mock ok'];
+            }
+            if (\$ident['bind'] === 'mallory@home.local' && \$pass === 'ad-secret-pass') {
+                return ['ok'=>false, 'user'=>'', 'reason'=>'denied_group', 'detail'=>'not in group'];
+            }
+            return ['ok'=>false, 'user'=>'', 'reason'=>'bad_credentials', 'detail'=>'bad creds'];
+        },
+    ],
+    'servers'=>[],
+];
+EOF
+cat >"$T/ldap-test.php" <<'PHP'
+<?php
+require 'app/lib.php';
+$_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+$_SESSION = [];
+$cfg = ldap_config();
+echo 'upn=' . (ldap_build_identity('alice', $cfg)['bind'] ?? 'null') . "\n";
+echo 'inject=' . (ldap_build_identity('alice)(|(uid=*', $cfg) === null ? 'blocked' : 'BAD') . "\n";
+$flt = ldap_group_filter(ldap_build_identity('alice', $cfg), $cfg);
+echo 'nested=' . (str_contains($flt, 'memberOf:1.2.840.113556.1.4.1941:') ? 'yes' : 'no') . "\n";
+echo 'empty_pw=' . (ldap_authenticate('alice', '')['reason'] === 'bad_input' ? 'blocked' : 'BAD') . "\n";
+echo 'local_needs_totp=' . (attempt_login('admin', 'correct horse battery', '') === 'Sign-in failed.' ? 'yes' : 'no') . "\n";
+echo 'group_denied=' . (attempt_login('mallory', 'ad-secret-pass', '') === 'Sign-in failed.' ? 'yes' : 'no') . "\n";
+// Reset session regeneration warning in CLI by suppressing only session_regenerate_id if no active session.
+@session_start();
+$err = attempt_login('alice', 'ad-secret-pass', '');
+echo 'ldap_ok=' . ($err === null && ($_SESSION['auth'] ?? '') === 'ldap' && ($_SESSION['user'] ?? '') === 'alice' ? 'yes' : 'no') . "\n";
+echo 'logged_in=' . (logged_in() ? 'yes' : 'no') . "\n";
+// Stamp changes when allowed_group changes (invalidates old LDAP sessions).
+echo 'stamp_diff=' . (credential_stamp('ldap') !== credential_stamp('local') ? 'yes' : 'no') . "\n";
+PHP
+LDAP_OUT=$(UNRAID_DASH_CONFIG="$T/ldap-config.php" php "$T/ldap-test.php" 2>/dev/null)
+check "ldap upn bind built" "$LDAP_OUT" "upn=alice@home.local"
+check "ldap injection blocked" "$LDAP_OUT" "inject=blocked"
+check "ldap nested group filter" "$LDAP_OUT" "nested=yes"
+check "ldap empty password blocked" "$LDAP_OUT" "empty_pw=blocked"
+check "local admin still requires totp" "$LDAP_OUT" "local_needs_totp=yes"
+check "ldap non-member denied" "$LDAP_OUT" "group_denied=yes"
+check "ldap login succeeds without totp" "$LDAP_OUT" "ldap_ok=yes"
+check "ldap session valid" "$LDAP_OUT" "logged_in=yes"
+check "ldap credential stamp distinct" "$LDAP_OUT" "stamp_diff=yes"
+check "ldap login audited" "$(cat "$T/ldap-data/audit.log.php")" "login ok method=ldap user=alice"
+check "ldap denied audited" "$(cat "$T/ldap-data/audit.log.php")" "login denied_group method=ldap user=mallory"
+check "login page marks code optional with ldap" "$(UNRAID_DASH_CONFIG="$T/ldap-config.php" php -r '$_SERVER["REQUEST_METHOD"]="GET"; $_SERVER["HTTPS"]="off"; require "public/index.php";' 2>/dev/null)" 'Optional for AD users'
+
 sed -i "s/'require_https'=>false/'require_https'=>true/" "$T/config.php"
 sleep 3 # let opcache notice the change
 check "https required" "$(curl -s $U/)" "HTTPS required"

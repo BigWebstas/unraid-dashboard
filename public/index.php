@@ -31,6 +31,8 @@ if (!$viaToken && $_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 $in = $viaToken || logged_in();
+$ldapEnabled = ldap_config()['enabled'];
+$sessionUser = !$viaToken && is_string($_SESSION['user'] ?? null) ? $_SESSION['user'] : '';
 $csrf = htmlspecialchars(csrf_token(), ENT_QUOTES);
 $embedTokenAttr = $viaToken ? htmlspecialchars(request_embed_token(true), ENT_QUOTES) : '';
 $readOnly = $viaToken && embed_config()['read_only'];
@@ -51,7 +53,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.9.1">
+<link rel="stylesheet" href="style.css?v=1.9.2">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
@@ -78,7 +80,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
     <button id="webhook-test" type="button" hidden>Test webhooks</button>
     <button id="theme-toggle" type="button" data-keep-open="1" title="Switch light/dark/system theme">Theme: auto</button>
     <button id="notify-toggle" type="button" data-keep-open="1" hidden>Desktop alerts</button>
-    <?php if (!$viaToken): ?><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="logout" value="1" data-keep-open="1">Sign out</button></form><?php endif ?>
+    <?php if (!$viaToken): ?><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="logout" value="1" data-keep-open="1">Sign out<?= $sessionUser !== '' ? ' (' . htmlspecialchars($sessionUser, ENT_QUOTES) . ')' : '' ?></button></form><?php endif ?>
   </div>
 </header>
 <div id="toasts" popover="manual"></div>
@@ -211,16 +213,17 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
 <script src="charts.js?v=1.9.0"></script>
-<script type="module" src="app.js?v=1.9.1"></script>
+<script type="module" src="app.js?v=1.9.2"></script></script>
 <?php else: ?>
 <main class="login">
   <form method="post">
     <h1>Sign in</h1>
+    <?php if ($ldapEnabled): ?><p class="muted login-hint">Use your Active Directory credentials, or local admin + authenticator code.</p><?php endif ?>
     <?php if ($error): ?><p class="bad" role="alert"><?= htmlspecialchars($error) ?></p><?php endif ?>
     <input type="hidden" name="csrf" value="<?= $csrf ?>">
     <label>Username<input name="username" autocomplete="username" required autofocus></label>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-    <label>Authenticator code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+    <label>Authenticator code<?= $ldapEnabled ? ' <span class="muted">(local admin only)</span>' : '' ?><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7"<?= $ldapEnabled ? ' placeholder="Optional for AD users"' : ' required' ?>></label>
     <button>Sign in</button>
   </form>
 </main>

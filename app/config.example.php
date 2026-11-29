@@ -2,9 +2,26 @@
 // Copy to config.php (same folder) and fill in. Never commit config.php.
 return [
     // Login. Generate both values with: php tools/setup-login.php
+    // Kept as a break-glass local admin account (with TOTP) even when LDAP is enabled below.
     'username'      => 'admin',
     'password_hash' => '',
     'totp_secret'   => '',
+
+    // Optional Active Directory / LDAP login (password-only for AD users; local admin + TOTP stays active).
+    // Requires PHP's ldap extension (uncomment extension=ldap in php.ini on IIS).
+    // Test your settings from CLI with: php tools/test-ldap.php <username>
+    'ldap' => [
+        'enabled'        => false,
+        'url'            => '',    // e.g. 'ldaps://dc01.home.local:636' or 'ldap://192.168.1.10:389'
+        'start_tls'      => false, // true to upgrade ldap:// (389) with StartTLS
+        'verify_tls'     => true,  // set false only for self-signed internal AD certificates
+        'upn_suffix'     => '',    // e.g. 'home.local' (typing 'alice' binds as alice@home.local)
+        'domain_netbios' => '',    // optional alternative e.g. 'HOME' (binds as HOME\alice)
+        'base_dn'        => '',    // e.g. 'DC=home,DC=local' (required when allowed_group is set)
+        'allowed_group'  => '',    // optional AD group DN e.g. 'CN=Unraid Admins,OU=Groups,DC=home,DC=local'
+        'nested_groups'  => true,  // true resolves nested AD groups via LDAP_MATCHING_RULE_IN_CHAIN
+        'timeout'        => 5,
+    ],
 
     // Writable by the IIS app pool, outside the site root. Holds login throttling, history, alert state and the action log.
     'data_dir'      => __DIR__ . '/data',

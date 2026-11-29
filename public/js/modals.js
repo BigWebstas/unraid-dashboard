@@ -498,6 +498,11 @@ export function initModals(ctx) {
         { cells: ['Webhooks / Quiet hours', `${a.webhooks_count} configured · quiet ${a.quiet_hours || 'off'}${a.in_quiet_hours ? ' (active now)' : ''} · AI filter ${a.ai_filter_webhooks ? 'on' : 'off'}`] },
         { cells: ['AI triage & assistant', h.ai?.enabled ? `${h.ai.provider} (${h.ai.model}) · auto-triage ${h.ai.auto_triage ? 'on' : 'off'} · auto fixes ${h.ai.auto_suggest ? 'on' : 'off'} · logs sent with fixes ${h.ai.include_logs ? 'on' : 'off'}` : 'disabled'] },
         { cells: ['Cortex issues navigator', h.cortex?.enabled ? `enabled (${h.cortex.can_ack ? 'ack enabled' : 'read-only'})` : 'disabled'] },
+        { cells: ['Active Directory / LDAP', h.ldap?.enabled
+          ? (h.ldap.extension_loaded
+              ? `enabled (${h.ldap.group_restricted ? `group restricted${h.ldap.nested_groups ? ', nested' : ''}` : 'any valid AD user'}${h.ldap.start_tls ? ' · StartTLS' : ''})`
+              : 'enabled — PHP ldap extension NOT LOADED (enable extension=ldap in php.ini)')
+          : `disabled (PHP ldap ext ${h.ldap?.extension_loaded ? 'loaded' : 'not loaded'})`], bad: Boolean(h.ldap?.enabled && !h.ldap?.extension_loaded) },
         { cells: ['Iframe token auth', h.embed?.enabled ? `enabled (${h.embed.read_only ? 'read-only' : 'full control'}) · origins: ${(h.embed.frame_ancestors || []).join(', ') || 'none (framing blocked)'}` : 'disabled'] },
       ]);
 
