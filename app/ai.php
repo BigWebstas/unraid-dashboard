@@ -504,6 +504,7 @@ function ai_fleet_snapshot(array $serversStatus, array $alerts): array
             'parity_errors' => $d['array']['parityCheckStatus']['errors'] ?? null,
             'max_disk_c'    => $hot ?: null,
             'disk_errors'   => $diskErrs,
+            'smart_status_lost' => array_values(array_map(fn($x) => $x['name'] ?: $x['device'], array_filter($d['disks'] ?? [], fn($x) => !empty($x['smartLostSince'])))),
             'smart_failed'  => array_values(array_map(fn($x) => $x['name'] ?: $x['device'], array_filter($d['disks'] ?? [], fn($x) => !in_array(strtoupper((string) ($x['smartStatus'] ?? 'OK')), ['OK', 'UNKNOWN', ''], true)))),
             'ups'           => array_map(fn($u) => ['name' => $u['name'], 'status' => $u['status'], 'battery' => $u['battery']['chargeLevel'] ?? null, 'load' => $u['power']['loadPercentage'] ?? null], $d['upsDevices'] ?? []),
             'docker'        => ['total' => count($containers), 'running' => $running, 'dead' => $dead, 'unhealthy' => $unhealthy, 'updates' => array_slice($updates, 0, 15)],

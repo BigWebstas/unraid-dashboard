@@ -130,6 +130,16 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
             }
         }
 
+        // A drive that reported OK before and now cannot report its SMART status
+        foreach ($d['disks'] ?? [] as $pd) {
+            if (!empty($pd['smartLostSince'])) {
+                $dev = (string) ($pd['name'] ?: ($pd['device'] ?? 'disk'));
+                $node = basename((string) ($pd['device'] ?? ''));
+                $item = strtolower(preg_replace('/[^a-zA-Z0-9._-]/', '_', "$dev-$node"));
+                $add($s, 'warn', 'disk_smart_lost', $item, "SMART status lost on $dev", trim(($pd['device'] ?? '') . ' reported OK before and now reports UNKNOWN'));
+            }
+        }
+
         // UPS power / battery status
         foreach ($d['upsDevices'] ?? [] as $ups) {
             $uName = (string) ($ups['name'] ?: ($ups['model'] ?? 'UPS'));

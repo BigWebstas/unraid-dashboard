@@ -36,6 +36,8 @@ cat >"$T/config.php" <<EOF
     ],
 ];
 EOF
+mkdir -p "$T/data"
+printf '<?php exit; ?>\n{"servers":{"a":{"SER-LOST":{"unknown_since":%d}}}}' "$(($(date +%s) - 3600))" >"$T/data/smart-state.php"
 MOCK_WEBHOOK_LOG="$T/webhooks.log" php -S 127.0.0.1:8791 tests/mock_unraid.php >"$T/mock.log" 2>&1 & M=$!
 UNRAID_DASH_CONFIG="$T/config.php" php -S 127.0.0.1:8790 -t public >"$T/web.log" 2>&1 & W=$!
 sleep 1
@@ -69,7 +71,15 @@ check "cpu temp thresholds advertised" "$S" '"cpu_temp_warn":80'
 check "cache thresholds advertised" "$S" '"cache_temp_warn":55'
 check "pwa manifest served" "$(c $U/manifest.json)" '"display": "standalone"'
 check "quiet hours suppresses warn keeps crit" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $ts=mktime(23,30,0,1,1,2026); $a=[["id"=>"1","server"=>"a","kind"=>"cpu","severity"=>"warn"],["id"=>"2","server"=>"a","kind"=>"offline","severity"=>"crit"]]; $out=filter_alerts_for_webhooks($a,[],["quiet_hours"=>"23:00-07:00","ai_filter_webhooks"=>false],$ts); echo count($out).":".$out[0]["severity"];')" "1:crit"
-check "alerts evaluated (SMART)" "$S" '"id":"a:disk_smart:st4000_bad"'
+check "alerts evaluated (SMART status lost)" "$S" '"id":"a:disk_smart_lost:st4000_lost-sdb"'
+[[ "$S" != *disk_smart_lost:usb_stick* ]] && echo "ok   never-OK drive not flagged" || { echo "FAIL USB drive flagged"; fails=1; }
+[[ "$S" != *SER-* ]] && echo "ok   drive serials not sent to browser" || { echo "FAIL serial leaked"; fails=1; }
+check "smart state guarded" "$(head -1 "$T/data/smart-state.php")" '<?php exit; ?>'
+smart() { UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/unraid.php"; $out=""; foreach(array_slice($argv,1) as $step){[$smart,$at]=explode("@",$step); $r=track_smart([["key"=>"t","sections"=>["disks"=>[["device"=>"/dev/sdz","name"=>"D","serialNum"=>$argv[1].$argv[2],"smartStatus"=>$smart]]]]],(int)$at); $out.=isset($r[0]["sections"]["disks"][0]["smartLostSince"])?"L":"-";} echo $out;' "$@"; }
+check "smart OK then briefly unknown" "$(smart OK@1000 UNKNOWN@2000 UNKNOWN@2899)" "---"
+check "smart unknown long enough" "$(smart OK@1001 UNKNOWN@2000 UNKNOWN@2900)" "--L"
+check "smart recovery clears" "$(smart OK@1002 UNKNOWN@2000 UNKNOWN@3000 OK@3100 UNKNOWN@3200)" "--L--"
+check "smart never OK stays quiet" "$(smart UNKNOWN@1003 UNKNOWN@9000)" "--"
 check "alerts evaluated (UPS)" "$S" '"id":"a:ups:ups1"'
 check "alerts evaluated (port conflict)" "$S" '"id":"a:port_conflict"'
 check "parity history fetched" "$S" '"duration":35441'

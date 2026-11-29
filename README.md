@@ -53,11 +53,17 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
 - **Alerts**: Aggregates offline servers, CPU/memory/array capacity thresholds, CPU temperature
   (`cpu_temp_warn/crit`, default 80/90 °C, 0 turns a level off), separate HDD
   (`disk_temp_warn/crit`) vs. SSD/NVMe (`cache_temp_warn/crit`) temp thresholds chosen by the
-  drive type Unraid reports, wherever the drive sits, SMART
+  drive type Unraid reports, wherever the drive sits, drives whose SMART status was `OK` and has
+  been `UNKNOWN` for 15 minutes (the API reports no failure value; see below), SMART
   failures, UPS power/battery status, Docker port conflicts, parity errors, dead/unhealthy or
   stopped auto-start containers, crashed VMs, and unread Unraid warnings/alerts into a top
   banner with 1h/24h snoozing, per-server maintenance mode (`maint`), optional browser desktop
   notifications, webhook quiet hours (`quiet_hours`), and AI-filtered outbound webhooks.
+- **SMART limits**: Unraid's API reports only `OK` or `UNKNOWN` and no drive attributes, so the
+  dashboard cannot detect a failing drive by itself. Rely on Unraid's own SMART monitoring with
+  notifications enabled; unread SMART warnings are listed in each server's **SMART health**
+  section (from the newest 40 unread). A lost-status alert clears when the drive reports `OK`
+  again; to forget a drive for good, delete `app/data/smart-state.php`.
 - **Health & Observability**: In-app **Config & API Scope Health** modal (`Health`), **Audit
   log** viewer with JSON export, **Global fleet search** (`/` or `Ctrl+K`), **Fleet summary
   strip**, installable **PWA**, and Light/Dark/Auto theme toggle.

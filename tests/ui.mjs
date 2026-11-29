@@ -2,7 +2,7 @@
 // Needs Node 22+, PHP with curl, and Chrome or Chromium (set CHROME to override). No npm packages.
 // Set UI_SCREENSHOT=path.png to save what the page looked like when a run fails.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,11 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
     'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
   ],
 ];`);
+
+// Pretend each reachable server's lost drive reported OK an hour ago.
+mkdirSync(join(TMP, 'data'));
+const hourAgo = Math.floor(Date.now() / 1000) - 3600;
+writeFileSync(join(TMP, 'data', 'smart-state.php'), `<?php exit; ?>\n${JSON.stringify({ servers: { a: { 'SER-LOST': { unknown_since: hourAgo } }, c: { 'SER-LOST': { unknown_since: hourAgo } } } })}`);
 
 async function until(probe, ms = 8000) {
   const end = Date.now() + ms;
@@ -249,13 +254,23 @@ async function tests() {
   await load();
   await click(byText('button.fleet-tile', 'Hottest'));
   ok('summary tile opens disks', await eventually(`!!document.querySelector('details[data-key$="-disks"][open]')`));
-  await click(byText('.alert-link', 'SMART'));
+  await click(Q('.alert-more'));
+  await click(byText('.alert-link', 'SMART status lost'));
   ok('alert opens its section', await eventually(`!!document.querySelector('details[data-key$="-smart"][open]')`));
   ok('usage bars drawn', await js(`document.querySelectorAll('.usage meter').length > 0`));
   const tempIn = (section, row) => `document.querySelector('details[data-key="a-${section}"] tr[data-row="${row}"] .temp').className`;
   ok('SSD judged by SSD limit', (await js(tempIn('smart', '/dev/sdc'))).includes('ok'));
   ok('HDD pool judged by HDD limit', (await js(tempIn('disks', 'hdd_pool'))).includes('warn'));
   ok('CPU temperature on server card', await js(`document.querySelector('#server-a .meter .temp')?.textContent === '69°C'`));
+
+  const smart = 'details[data-key="a-smart"]';
+  ok('lost SMART status is shown', await js(`document.querySelector('${smart} tr[data-row="/dev/sdb"]').textContent.includes('UNKNOWN (was OK)')`));
+  ok('never-OK drive is not flagged', await js(`document.querySelector('${smart} tr[data-row="/dev/sdd"]').className === ''`));
+  ok('SMART table has no spin state column', await js(`[...document.querySelectorAll('${smart} th')].map(n => n.textContent).join() === 'Device,Model,SMART,Temp'`));
+  ok('Unraid SMART notification listed', await js(`[...document.querySelectorAll('${smart} .smart-notes li')].map(n => n.dataset.row).join() === 'n:2'`));
+  await click(Q('.smart-notes .alert-link'));
+  ok('SMART notification jumps to the notification', await eventually(`document.querySelector('details[data-key="a-alerts"]').open || document.querySelector('details[data-key="c-alerts"]').open`));
+  await click(Q('.alert-more'));
 
   // Long alert list
   const alertRows = `document.querySelectorAll('.alert-list > li').length`;

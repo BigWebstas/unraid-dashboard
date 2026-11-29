@@ -11,7 +11,7 @@ const SECTIONS = [
         caches { name status temp numErrors fsSize fsUsed rotational }
         parityCheckStatus { status date errors progress running paused speed correcting } } }',
     'parity_history' => '{ parityHistory { date duration speed status errors } }',
-    'disks'          => '{ disks { device name type smartStatus temperature isSpinning } }',
+    'disks'          => '{ disks { device name type serialNum smartStatus temperature } }',
     'ups'            => '{ upsDevices { id name model status battery { chargeLevel estimatedRuntime health } power { loadPercentage currentPower nominalPower } } }',
     'flash'          => '{ flash { id vendor product } }',
     'plugins'        => '{ plugins { name version } }',
@@ -133,6 +133,8 @@ function extract_temps(array $sensors): array
 const SLOW_SECTIONS = ['disks', 'parity_history', 'flash', 'plugins', 'ups'];
 const SLOW_CACHE_TTL = 600;
 const CPU_TEMP_TTL = 60;
+// How long a drive must stay UNKNOWN before it is reported; longer than one slow-cache cycle.
+const SMART_LOST_AFTER = 900;
 
 /** CPU, memory, fast disk temps (from array), 60s-cached CPU temp, and uplink network counters. */
 function metrics_all(array $servers, bool $refreshCpuTemp = false): array
@@ -526,7 +528,42 @@ function status_all(array $servers, bool $refreshSlow = false): array
         }
     }
     unset($s);
-    return attach_cpu_temps(array_values($out));
+    return attach_cpu_temps(track_smart(array_values($out)));
+}
+
+/**
+ * The API reports only OK or UNKNOWN, so the useful signal is a drive that used to be OK and no
+ * longer is. Remembers such drives in app/data/smart-state.php and marks them with smartLostSince.
+ * Drives that never reported OK (common for USB) are ignored. Serial numbers stay on the server.
+ */
+function track_smart(array $status, ?int $now = null): array
+{
+    if (!array_filter($status, fn($s) => !empty($s['sections']['disks']))) {
+        return $status;
+    }
+    $now ??= time();
+    return with_data_file('smart-state.php', ['servers' => []], function (array &$state) use ($status, $now): array {
+        foreach ($status as &$s) {
+            foreach ($s['sections']['disks'] ?? [] as $i => $d) {
+                // Device letters can change across reboots, so prefer the serial number.
+                $serial = trim((string) ($d['serialNum'] ?? ''));
+                $id = $serial !== '' ? $serial : ($d['name'] ?? '') . '|' . ($d['device'] ?? '');
+                $smart = strtoupper((string) ($d['smartStatus'] ?? ''));
+                if ($smart === 'OK') {
+                    $state['servers'][$s['key']][$id] = ['unknown_since' => null];
+                } elseif ($smart === 'UNKNOWN' && isset($state['servers'][$s['key']][$id])) {
+                    $since = $state['servers'][$s['key']][$id]['unknown_since'] ?? $now;
+                    $state['servers'][$s['key']][$id] = ['unknown_since' => $since];
+                    if ($now - $since >= SMART_LOST_AFTER) {
+                        $s['sections']['disks'][$i]['smartLostSince'] = $since;
+                    }
+                }
+                unset($s['sections']['disks'][$i]['serialNum']);
+            }
+        }
+        unset($s);
+        return $status;
+    });
 }
 
 /**

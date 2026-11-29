@@ -51,7 +51,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.3.0">
+<link rel="stylesheet" href="style.css?v=1.4.0">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
@@ -205,8 +205,8 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.3.0"></script>
-<script type="module" src="app.js?v=1.3.0"></script>
+<script src="charts.js?v=1.4.0"></script>
+<script type="module" src="app.js?v=1.4.0"></script>
 <?php else: ?>
 <main class="login">
   <form method="post">

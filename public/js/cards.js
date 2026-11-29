@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, untilClock, durationText, speedText, safeHttpUrl, meter, usage, tempText, isSsd, diskLimits, section, table, noteDomId } from './dom.js?v=1.3.0';
-import { rowMenu } from './ui.js?v=1.3.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, untilClock, durationText, speedText, safeHttpUrl, meter, usage, flag, tempText, isSsd, diskLimits, section, table, noteDomId } from './dom.js?v=1.4.0';
+import { rowMenu } from './ui.js?v=1.4.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
@@ -81,22 +81,55 @@ function arrayCard(s, a, parityHistory, ctx) {
   return out;
 }
 
-function smartCard(s, disks, ctx) {
+// Unraid's own SMART warnings arrive as notifications; match them by wording.
+const smartNote = n => {
+  const text = `${n.subject || ''} ${n.title || ''} ${n.description || ''}`;
+  return /\bSMART\b/.test(text) || /reallocated|pending sector|uncorrect|crc error|command timeout/i.test(text);
+};
+
+function smartCard(s, disks, notes, ctx) {
   const isBad = d => d.smartStatus && !['OK', 'UNKNOWN'].includes(String(d.smartStatus).toUpperCase());
+  const isLost = d => Boolean(d.smartLostSince);
   const failed = disks.filter(isBad).length;
+  const lost = disks.filter(isLost).length;
   const okCount = disks.filter(d => String(d.smartStatus || '').toUpperCase() === 'OK').length;
+  const related = notes.filter(smartNote);
+  const urgent = related.filter(n => n.importance !== 'INFO');
   const t = ctx.getThresholds();
   // Cached SMART results may predate the type field, so the name is the fallback.
   const temp = d => d.temperature
     ? tempText(d.temperature, ...diskLimits(t, isSsd(d, /nvme|ssd/i.test(`${d.device || ''} ${d.name || ''}`))))
     : '–';
-  const shown = ctx.problemsOnly() ? disks.filter(isBad) : disks;
-  if (!shown.length) return null;
-  return sec(ctx, s, 'smart', 'SMART health', failed ? `${failed} failed` : `${okCount}/${disks.length} OK`, failed,
-    table(['Device', 'Model', 'SMART', 'Temp', 'State'], shown.map(d => ({
-      key: d.device || d.name, bad: isBad(d),
-      cells: [d.device || '–', d.name || '–', d.smartStatus || '–', temp(d), d.isSpinning ? 'active' : 'standby'],
+  const only = ctx.problemsOnly();
+  const shown = only ? disks.filter(d => isBad(d) || isLost(d)) : disks;
+  const shownNotes = only ? urgent : related;
+  if (!shown.length && !shownNotes.length) return null;
+
+  const parts = [];
+  if (shown.length) {
+    parts.push(table(['Device', 'Model', 'SMART', 'Temp'], shown.map(d => ({
+      key: d.device || d.name, bad: isBad(d), warn: isLost(d),
+      cells: [d.device || '–', d.name || '–', isLost(d) ? `${d.smartStatus} (was OK)` : d.smartStatus || '–', temp(d)],
     }))));
+  }
+  if (shownNotes.length) {
+    parts.push(el('ul', 'smart-notes', ...shownNotes.map(n => {
+      const link = el('button', 'alert-link', n.subject || n.title || 'Notification');
+      link.type = 'button';
+      link.addEventListener('click', () => ctx.jumpToNotification(s.key, n.id, ''));
+      const level = n.importance === 'ALERT' ? 'bad' : n.importance === 'WARNING' ? 'warn' : '';
+      const li = el('li', level, level ? flag(level) : null, link, n.description ? el('span', 'muted', ` — ${n.description}`) : null);
+      li.dataset.row = n.id;
+      return li;
+    })));
+  }
+
+  const badge = [
+    failed && `${failed} failed`,
+    lost && `${lost} lost status`,
+    urgent.length && `${urgent.length} SMART notification${urgent.length === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(' · ');
+  return sec(ctx, s, 'smart', 'SMART health', badge || `${okCount}/${disks.length} OK`, Boolean(badge), el('div', '', ...parts));
 }
 
 function upsCard(s, devices, ctx) {
@@ -506,7 +539,7 @@ export function serverCard(s, ctx) {
   if (d.metrics?.memory) add(meter('Memory', d.metrics.memory.percentTotal));
   if (d.upsDevices?.length) add(upsCard(s, d.upsDevices, ctx));
   if (d.array) add(...arrayCard(s, d.array, d.parityHistory, ctx));
-  if (d.disks?.length) add(smartCard(s, d.disks, ctx));
+  add(smartCard(s, d.disks || [], d.notifications?.list || [], ctx));
   if (d.docker) add(dockerCard(s, d.docker, ctx));
   if (d.vms?.domains?.length) add(vmCard(s, d.vms.domains, ctx));
   if (d.shares) {

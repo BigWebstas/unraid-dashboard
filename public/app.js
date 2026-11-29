@@ -1,9 +1,9 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.3.0';
-import { initModals } from './js/modals.js?v=1.3.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.3.0';
-import { serverCard } from './js/cards.js?v=1.3.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.3.0';
+import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.4.0';
+import { initModals } from './js/modals.js?v=1.4.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.4.0';
+import { serverCard } from './js/cards.js?v=1.4.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.4.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -124,7 +124,7 @@ function jumpTo(serverKey, section, row) {
   flash(node);
 }
 
-const ALERT_SECTION = { array_state: 'array', array_cap: 'array', parity_errors: 'array', disk_health: 'disks', disk_temp: 'disks', disk_smart: 'smart', ups: 'ups', port_conflict: 'docker', docker: 'docker', vm: 'vms', unraid_alert: 'alerts', unraid_warning: 'alerts' };
+const ALERT_SECTION = { array_state: 'array', array_cap: 'array', parity_errors: 'array', disk_health: 'disks', disk_temp: 'disks', disk_smart: 'smart', disk_smart_lost: 'smart', ups: 'ups', port_conflict: 'docker', docker: 'docker', vm: 'vms', unraid_alert: 'alerts', unraid_warning: 'alerts' };
 function jumpToAlert(a) {
   if (a.kind === 'docker') {
     dockerFilter.set(a.server, a.id.split(':').slice(2).join(':'));

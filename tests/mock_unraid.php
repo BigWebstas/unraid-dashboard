@@ -127,9 +127,10 @@ $data = match (true) {
          'power' => ['loadPercentage' => 32, 'currentPower' => 240, 'nominalPower' => 750]],
     ]],
     str_contains($q, 'disks {') => ['disks' => [
-        ['device' => '/dev/sda', 'name' => 'WDC_1', 'type' => 'HD', 'smartStatus' => 'OK', 'temperature' => 34, 'isSpinning' => true],
-        ['device' => '/dev/sdb', 'name' => 'ST4000_BAD', 'type' => 'HD', 'smartStatus' => 'FAILED', 'temperature' => 41, 'isSpinning' => true],
-        ['device' => '/dev/sdc', 'name' => 'Micron_5200', 'type' => 'SSD', 'smartStatus' => 'OK', 'temperature' => 51, 'isSpinning' => true],
+        ['device' => '/dev/sda', 'name' => 'WDC_1', 'type' => 'HD', 'serialNum' => 'SER-WDC', 'smartStatus' => 'OK', 'temperature' => 34],
+        ['device' => '/dev/sdb', 'name' => 'ST4000_LOST', 'type' => 'HD', 'serialNum' => 'SER-LOST', 'smartStatus' => 'UNKNOWN', 'temperature' => 41],
+        ['device' => '/dev/sdc', 'name' => 'Micron_5200', 'type' => 'SSD', 'serialNum' => 'SER-SSD', 'smartStatus' => 'OK', 'temperature' => 51],
+        ['device' => '/dev/sdd', 'name' => 'USB_STICK', 'type' => 'HD', 'serialNum' => 'SER-USB', 'smartStatus' => 'UNKNOWN', 'temperature' => null],
     ]],
     str_contains($q, 'logFiles {') => ['logFiles' => [
         ['name' => 'syslog', 'path' => '/var/log/syslog', 'size' => 24000, 'modifiedAt' => gmdate('c')],
@@ -174,6 +175,7 @@ $data = match (true) {
     ]]],
     str_contains($q, 'shares') => ['shares' => [['name' => 'media', 'free' => 8500000000, 'used' => 21000000000]]],
     default => ['notifications' => ['overview' => ['unread' => ['info' => 1, 'warning' => 1, 'alert' => 0, 'total' => 2]],
-        'list' => [['id' => 'n:1', 'title' => 'Disk', 'subject' => 'disk2 read errors', 'description' => '3 errors', 'importance' => 'WARNING', 'timestamp' => null]]]],
+        'list' => [['id' => 'n:1', 'title' => 'Disk', 'subject' => 'disk2 read errors', 'description' => '3 errors', 'importance' => 'WARNING', 'timestamp' => null],
+            ['id' => 'n:2', 'title' => 'Unraid SMART health [197]', 'subject' => 'Warning: current pending sector is 8', 'description' => 'ST4000 (sdb)', 'importance' => 'WARNING', 'timestamp' => null]]]],
 };
 echo json_encode(['data' => $data]);

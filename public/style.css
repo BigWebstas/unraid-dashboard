@@ -185,6 +185,9 @@ button.fleet-tile:hover { border-color: var(--muted); }
 .fleet-tile.warn .fleet-val { color: var(--warn); }
 button.alert-link { background: none; border: 0; padding: 0; text-align: left; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
 .alert-more { margin-top: 6px; }
+.smart-notes { list-style: none; padding: 0; margin: 8px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.smart-notes li { padding: 4px 0; }
+.smart-notes .alert-link { font-size: inherit; }
 .flag { margin-right: 5px; font-size: 10px; }
 .flagged { display: flex; align-items: baseline; }
 .flagged > span:last-child { min-width: 0; }
