@@ -268,6 +268,42 @@ check "error rise expires" "$REC" "later=0"
 check "no forecast under a week" "$REC" "early=none"
 check "history files guarded" "$(head -qn1 "$T"/hist/{availability,capacity,disk-trends}.php | sort -u)" '<?php exit; ?>'
 
+# Safe writes: atomic swap, daily backup, recovery from damage, and no lost updates.
+sed "s|$T/data|$T/safe|" "$T/config.php" >"$T/safe.php"
+safe() { UNRAID_DASH_CONFIG="$T/safe.php" php -r 'require "app/lib.php"; eval($argv[1]);' "$1"; }
+bump() { safe 'with_data_file("capacity.php",["n"=>0],function(array &$d){$d["n"]++;});'; }
+read_n() { safe 'echo read_data_file("capacity.php",["n"=>-1])["n"];'; }
+bump; bump
+check "backup taken before first rewrite" "$(tail -n +2 "$T/safe/backup/capacity.php")" '{"n":1}'
+bump
+check "backup kept for the rest of the day" "$(tail -n +2 "$T/safe/backup/capacity.php")" '{"n":1}'
+touch -d '2 days ago' "$T/safe/backup/capacity.php"; bump
+check "backup refreshed next day" "$(tail -n +2 "$T/safe/backup/capacity.php")" '{"n":3}'
+check "backup guarded" "$(head -1 "$T/safe/backup/capacity.php")" '<?php exit; ?>'
+printf '<?php exit; ?>\n{"n":4' >"$T/safe/capacity.php"
+check "damaged file read from backup" "$(read_n)" "3"
+bump
+check "damaged file restored, then updated" "$(read_n)" "4"
+check "damaged copy kept" "$(cat "$T/safe/capacity.damaged.php")" '{"n":4'
+check "restore audited" "$(cat "$T/safe/audit.log.php")" "data_restored file=capacity.php"
+: >"$T/safe/capacity.php"; bump
+check "emptied file restored" "$(read_n)" "4"
+rm "$T/safe/capacity.php"
+check "deleted file stays reset" "$(read_n)" "-1"
+safe 'with_data_file("status-cache.php",[],function(array &$d){$d=["s"=>"bad \xff byte"];});'
+check "bad bytes do not wipe a file" "$(safe 'echo read_data_file("status-cache.php")["s"];')" "bad "
+safe 'with_data_file("temp-cache.php",[],function(array &$d){$d=["v"=>1];});'
+safe 'try { with_data_file("temp-cache.php",[],function(array &$d){$d=["v"=>2]; throw new Exception();}); } catch (Exception $e) {}'
+check "interrupted update keeps old data" "$(safe 'echo read_data_file("temp-cache.php")["v"];')" "1"
+[[ ! -e "$T/safe/backup/temp-cache.php" ]] && echo "ok   caches not backed up" || { echo "FAIL cache backed up"; fails=1; }
+safe 'with_data_file("alert-state.php",["n"=>0],function(array &$d){});'
+PIDS=()
+for _ in 1 2 3 4 5 6; do safe 'for($i=0;$i<50;$i++){ with_data_file("alert-state.php",["n"=>0],function(array &$d){$d["n"]++;}); if (!isset(read_data_file("alert-state.php")["n"])) echo "TORN"; }' >>"$T/torn.log" & PIDS+=($!); done
+wait "${PIDS[@]}"
+check "concurrent writers lose nothing" "$(safe 'echo read_data_file("alert-state.php")["n"];')" "300"
+[[ ! -s "$T/torn.log" ]] && echo "ok   readers never see a partial file" || { echo "FAIL partial read"; fails=1; }
+[[ -z "$(find "$T/safe" "$T/data" -name '*.tmp.php')" ]] && echo "ok   no temporary files left" || { echo "FAIL temporary files left"; fails=1; }
+
 HOURLY=$(UNRAID_DASH_CONFIG="$T/hist.php" php -r 'require "app/lib.php"; require "app/unraid.php"; $now=(int)(microtime(true)*1000); $h=intdiv($now-3*86400000,3600000)*3600000; foreach([[0,10,40],[300000,30,50]] as [$o,$cpu,$temp]) record_hourly_metrics(["b"=>$h+$o,"t"=>$h+$o,"n"=>1,"v"=>["a"=>["cpu"=>$cpu,"cpu_temp"=>$temp]]],$now); echo json_encode(record_and_fetch_metrics(config()["servers"],604800,0,false)["samples"]); echo "|", count(record_and_fetch_metrics(config()["servers"],86400,0,false)["samples"]);')
 check "7 day history from hourly buckets" "$HOURLY" '"cpu":20,"cpu_temp":50'
 check "24h window excludes older hours" "$HOURLY" '|0'

@@ -214,47 +214,142 @@ function data_path(string $name): string
     return $dir . '/' . $name;
 }
 
+// The .php suffix plus exit guard keeps data files unreadable even if one is ever served.
+const DATA_GUARD = "<?php exit; ?>\n";
+// Records that cannot be rebuilt. Sign-in state is left out so a restore never rewinds it.
+const BACKED_UP_FILES = ['metrics-history.php', 'metrics-hourly.php', 'availability.php', 'capacity.php',
+    'disk-trends.php', 'smart-state.php', 'alert-state.php', 'ai-triage.php', 'latest-brief.php'];
+
+/** Contents of a data file, or null if it is cut short or otherwise damaged. */
+function decode_data(string $raw): ?array
+{
+    if (!str_starts_with($raw, DATA_GUARD)) {
+        return null;
+    }
+    $data = json_decode(substr($raw, strlen(DATA_GUARD)), true);
+    return is_array($data) ? $data : null;
+}
+
+/** Lock a data file through a companion file, which stays put while the data file is swapped. */
+function data_lock(string $name, int $mode): mixed
+{
+    $h = @fopen(data_path("$name.lock"), 'c');
+    return $h && flock($h, $mode) ? $h : false;
+}
+
+/**
+ * Replace a file in one step: write a complete temporary copy, then rename it over the original.
+ * A crash or full disk part way through leaves the original untouched.
+ */
+function atomic_write(string $path, string $body): bool
+{
+    $tmp = $path . '.' . bin2hex(random_bytes(6)) . '.tmp.php';
+    $h = @fopen($tmp, 'x');
+    if (!$h) {
+        return false;
+    }
+    $ok = @fwrite($h, $body) === strlen($body) && fflush($h);
+    if ($ok && function_exists('fsync')) {
+        $ok = @fsync($h);
+    }
+    $ok = fclose($h) && $ok;
+    if (!$ok) {
+        @unlink($tmp);
+        return false;
+    }
+    // On Windows a virus scanner or indexer can hold the target open for a moment.
+    for ($try = 0; $try < 10; $try++) {
+        if (@rename($tmp, $path)) {
+            return true;
+        }
+        usleep(20000);
+    }
+    // Still blocked: writing in place beats losing the update.
+    $ok = @file_put_contents($path, $body) === strlen($body);
+    @unlink($tmp);
+    audit('data_swap_failed file=' . basename($path) . ' result=' . ($ok ? 'written_in_place' : 'error'));
+    return $ok;
+}
+
+function backup_path(string $name): string
+{
+    $dir = data_path('backup');
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0700);
+    }
+    return "$dir/$name";
+}
+
+/** Keep one copy per file, taken from the last good contents before each day's first write. */
+function backup_daily(string $name, string $raw): void
+{
+    $copy = backup_path($name);
+    clearstatcache(true, $copy);
+    if (is_file($copy) && date('Y-m-d', (int) filemtime($copy)) === date('Y-m-d')) {
+        return;
+    }
+    atomic_write($copy, $raw);
+    // Sweep up temporary files left by interrupted writes.
+    foreach (glob(data_path($name) . '.*.tmp.php') ?: [] as $stray) {
+        if (time() - (int) @filemtime($stray) > 3600) {
+            @unlink($stray);
+        }
+    }
+}
+
+function backup_data(string $name): ?array
+{
+    if (!in_array($name, BACKED_UP_FILES, true) || !is_file(backup_path($name))) {
+        return null;
+    }
+    return decode_data((string) @file_get_contents(backup_path($name)));
+}
+
 /** Read-modify-write a guarded JSON file in app/data under an exclusive lock. Fails closed if unwritable. */
 function with_data_file(string $name, array $default, callable $fn): mixed
 {
-    // The .php suffix plus exit guard keeps the file unreadable even if it is ever served.
-    $guard = "<?php exit; ?>\n";
-    $h = @fopen(data_path($name), 'c+');
-    if (!$h || !flock($h, LOCK_EX)) {
+    $path = data_path($name);
+    $lock = data_lock($name, LOCK_EX);
+    clearstatcache(true, $path);
+    // An existing file that cannot be read must not be mistaken for an empty one.
+    $raw = is_file($path) ? @file_get_contents($path) : null;
+    if (!$lock || $raw === false) {
         fail(500, 'Data directory is not writable');
     }
-    $raw = (string) stream_get_contents($h);
-    $state = str_starts_with($raw, $guard) ? (json_decode(substr($raw, strlen($guard)), true) ?: $default) : $default;
+    $state = $raw === null ? null : decode_data($raw);
+    if ($raw !== null && $state === null) {
+        // Keep the damaged file for inspection, then carry on from the backup if there is one.
+        @copy($path, preg_replace('/\.php$/', '', $path) . '.damaged.php');
+        $state = backup_data($name);
+        audit(($state === null ? 'data_reset' : 'data_restored') . " file=$name");
+    } elseif ($state !== null && in_array($name, BACKED_UP_FILES, true)) {
+        backup_daily($name, $raw);
+    }
+    $state = $state ?: $default;
     $result = $fn($state);
-    ftruncate($h, 0);
-    rewind($h);
-    $ok = fwrite($h, $guard . json_encode($state));
-    fclose($h);
-    if ($ok === false) {
+    $json = json_encode($state, JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false || !atomic_write($path, DATA_GUARD . $json)) {
         fail(500, 'Data directory is not writable');
     }
+    fclose($lock);
     return $result;
 }
 
-/** Read a guarded JSON file in app/data without writing. */
+/** Read a guarded JSON file in app/data without writing. A damaged file is read from its backup. */
 function read_data_file(string $name, array $default = []): array
 {
-    $guard = "<?php exit; ?>\n";
     $path = data_path($name);
     if (!is_file($path)) {
         return $default;
     }
-    $h = @fopen($path, 'r');
-    if (!$h || !flock($h, LOCK_SH)) {
+    $lock = data_lock($name, LOCK_SH);
+    if (!$lock) {
         return $default;
     }
-    $raw = (string) stream_get_contents($h);
-    fclose($h);
-    if (!str_starts_with($raw, $guard)) {
-        return $default;
-    }
-    $data = json_decode(substr($raw, strlen($guard)), true);
-    return is_array($data) ? $data : $default;
+    $raw = @file_get_contents($path);
+    $data = $raw === false ? null : (decode_data($raw) ?? backup_data($name));
+    fclose($lock);
+    return $data ?? $default;
 }
 
 /** Read-modify-write the auth state under an exclusive lock. Fails closed if it cannot be written. */

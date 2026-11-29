@@ -135,5 +135,10 @@ rest:
   `audit.log.php`) carry a `<?php exit; ?>` guard.
 - IIS reaches Unraid over plain HTTP on the LAN, so the key is visible to anyone who can
   sniff that segment. Set an `https://` URL per server if yours have trusted certificates.
+- Data files are replaced in one step (a complete temporary copy is renamed over the old one),
+  so an interrupted write leaves the previous version. History, alert, SMART and AI records are
+  also copied to `app/data/backup/` before each day's first write; a damaged file is restored
+  from that copy, kept as `*.damaged.php`, and noted in the audit log. This guards against
+  damaged files, not a lost disk: include `app/data/` in your server backups.
 - To end all sessions, change the password with the setup script.
 - To clear a lockout, delete `app/data/auth-state.php`.
