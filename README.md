@@ -63,8 +63,13 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
   up to four steps and any risk, shown under the alert. They are generated on dashboard load and
   by `tools/poll.php`, cached for 7 days or until the alert changes, and skipped for snoozed
   alerts and servers in maintenance (`suggest fix` asks anyway). The provider receives the alert,
-  the related container, disk or notification details and server names; no logs, keys or serial
+  the related container, disk or notification details and server names; no keys or serial
   numbers. Nothing is run automatically. Set `ai.auto_suggest` to `false` for on-request only.
+- **Logs with suggestions (off by default)**: `'include_logs' => true` in the `ai` block adds the
+  last 40 log lines (up to 3,000 characters) of unhealthy, stopped and dead containers, so the
+  suggestion can name the actual error. Passwords, tokens, keys, URL credentials, email
+  addresses and long random strings are redacted first, but **redaction can miss secrets**.
+  Protected containers' logs are never sent.
 - **History**: each server keeps an **Availability** record (outages and restarts, 90 days, with
   30-day uptime), a **Capacity trend** (daily readings; after 7 days it shows growth and when the
   array or a pool will fill), and per-disk 14-day temperature ranges. Alerts cover restarts in

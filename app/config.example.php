@@ -54,6 +54,8 @@ return [
         'model'       => '',   // optional override
         'auto_triage' => true, // automatically triage new unread notifications on load and poll
         'auto_suggest' => true, // automatically suggest fixes for new warning and critical alerts
+        'include_logs' => false, // true sends recent log lines of failing containers with those requests
+                                 // (obvious secrets are redacted, but redaction can miss some)
     ],
 
     // Optional token authentication for embedding inside an iframe (e.g. Home Assistant).

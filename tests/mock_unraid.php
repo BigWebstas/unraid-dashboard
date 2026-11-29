@@ -169,6 +169,7 @@ $data = match (true) {
         'lines'       => [
             ['timestamp' => '2026-11-27T21:20:01.000Z', 'message' => 'server listening on :8080'],
             ['timestamp' => '2026-11-27T21:20:02.000Z', 'message' => '<script>alert(1)</script> ok'],
+            ['timestamp' => '2026-11-27T21:20:02.000Z', 'message' => 'db connect postgres://admin:SuperSecretPw1@db:5432/app failed; PASSWORD=hunter2plain'],
         ],
     ]]],
     str_contains($q, 'docker') => ['docker' => [

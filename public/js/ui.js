@@ -1,5 +1,5 @@
 'use strict';
-import { el } from './dom.js?v=1.6.0';
+import { el } from './dom.js?v=1.7.0';
 
 export function stored(key, fallback) {
   try {

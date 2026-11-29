@@ -1,9 +1,9 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.6.0';
-import { initModals } from './js/modals.js?v=1.6.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.6.0';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.6.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.6.0';
+import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.7.0';
+import { initModals } from './js/modals.js?v=1.7.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.7.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.7.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.7.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';

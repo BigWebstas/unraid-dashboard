@@ -431,6 +431,8 @@ function ai_config(): array
         'enabled'     => $enabled,
         'auto_triage' => $enabled && (bool) ($user['auto_triage'] ?? true),
         'auto_suggest' => $enabled && (bool) ($user['auto_suggest'] ?? true),
+        // Off unless asked for: logs can hold secrets that redaction misses.
+        'include_logs' => $enabled && ($user['include_logs'] ?? false) === true,
     ];
 }
 

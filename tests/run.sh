@@ -364,6 +364,50 @@ check "cached fixes not asked again" "$(post "$TOKEN" '{"action":"ai_suggest"}')
 check "ask again for one alert" "$(post "$TOKEN" '{"action":"ai_suggest","id":"a:port_conflict"}')" "AI suggested fixes for 1 alert"
 check "ask again unknown alert" "$(post "$TOKEN" '{"action":"ai_suggest","id":"a:nothing"}')" "no longer active"
 post "$TOKEN" '{"action":"alert_unsnooze_all"}' >/dev/null
+[[ "$SENT" != *recent_log* ]] && echo "ok   logs not sent by default" || { echo "FAIL logs sent without opt-in"; fails=1; }
+# Opting in sends redacted log tails for failing, unprotected containers.
+sed -i "s|'provider'=>'gemini',|'provider'=>'gemini','include_logs'=>true,|" "$T/config.php"; sleep 3
+: >"$T/webhooks.log.fixes"
+check "logs opt-in refreshes container fixes" "$(post "$TOKEN" '{"action":"ai_suggest"}')" "AI suggested fixes for"
+SENT=$(cat "$T/webhooks.log.fixes")
+check "log tail sent" "$SENT" "server listening on :8080"
+[[ "$SENT" != *SuperSecretPw1* && "$SENT" != *hunter2plain* ]] && echo "ok   log secrets redacted" || { echo "FAIL log secret sent"; fails=1; }
+LOGGED=$(php -r 'foreach(file($argv[1]) as $line){ $p=json_decode($line,true)["contents"][0]["parts"][0]["text"]; foreach(json_decode(substr($p,strpos($p,"\n")+1),true) as $x) if(isset($x["context"]["recent_log"])) echo $x["ref"]," "; }' "$T/webhooks.log.fixes")
+check "failing container logs sent" "$LOGGED" "a:docker:plex"
+[[ "$LOGGED" != *a:docker:cortex* ]] && echo "ok   protected container logs withheld" || { echo "FAIL protected logs sent: $LOGGED"; fails=1; }
+check "health shows log setting" "$(c "$U/api.php?view=health")" '"include_logs":true'
+sed -i "s|'include_logs'=>true,||" "$T/config.php"; sleep 3
+
+cat >"$T/redact.php" <<'PHP'
+<?php
+require 'app/lib.php'; require 'app/ai.php';
+// [input, text that must be gone]
+$cases = [
+    ['password: hunter2', 'hunter2'], ['DB_PASSWORD=p4ss word', 'p4ss'], ['"api_key": "abc123def"', 'abc123def'],
+    ['Authorization: Bearer abcdef123456', 'abcdef123456'], ['using bearer zzzz9999yyyy', 'zzzz9999yyyy'],
+    ['Cookie: sid=shortval', 'shortval'], ['mysql://root:r00t@10.0.0.2/db', 'r00t'], ['GET /x?apikey=qwerty12&y=1', 'qwerty12'],
+    ['GET /cb?code=xyz987', 'xyz987'], ['run --password swordfish now', 'swordfish'], ['The temporary password is Tr0ub4dor', 'Tr0ub4dor'],
+    ['key sk-abcdefgh12345678', 'abcdefgh12345678'], ['jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIx.sig', 'eyJzdWIiOiIx'],
+    ['bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', 'AAHdqTcvCH1v'], ['user jane.doe@example.com logged in', 'jane.doe@'],
+    ['hash 9f86d081884c7d659a2feaa0c55ad015', '9f86d081884c'],
+    ["-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAK
+-----END RSA PRIVATE KEY-----", 'MIIEowIBAAK'],
+    ["-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaA", 'b3BlbnNzaA'],
+];
+$bad = [];
+foreach ($cases as [$in, $secret]) if (str_contains(redact_secrets($in), $secret)) $bad[] = $in;
+echo $bad ? 'leaked: ' . implode(' | ', $bad) : 'all redacted', "
+";
+$plain = 'Error: connect ECONNREFUSED 192.168.1.5:5432 at /app/server.js:42 (retry 3)';
+echo redact_secrets($plain) === $plain ? 'errors kept' : 'over-redacted: ' . redact_secrets($plain), "
+";
+PHP
+RED=$(UNRAID_DASH_CONFIG="$T/config.php" php "$T/redact.php")
+check "secret shapes redacted" "$RED" "all redacted"
+check "ordinary errors kept" "$RED" "errors kept"
+
 # A failing provider is not retried straight away.
 rm -f "$T/data/ai-fixes.php"
 sed -i "s|test-gemini-key|wrong-key|" "$T/config.php"; sleep 3

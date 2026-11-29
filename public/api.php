@@ -168,6 +168,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
         'ai'                => [
             'enabled'     => $ai['enabled'],
             'auto_triage' => $ai['auto_triage'],
+            'auto_suggest' => $ai['auto_suggest'],
+            'include_logs' => $ai['include_logs'],
             'provider'    => $ai['provider'],
             'model'       => $ai['model'],
         ],

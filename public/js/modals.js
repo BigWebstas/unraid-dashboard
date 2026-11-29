@@ -1,5 +1,5 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.6.0';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.7.0';
 
 export function initModals(ctx) {
   // Confirm dialog
@@ -487,7 +487,7 @@ export function initModals(ctx) {
         { cells: ['HDD / SSD temp thresholds', `HDD ${a.disk_temp_warn}°C / ${a.disk_temp_crit}°C · SSD ${a.cache_temp_warn}°C / ${a.cache_temp_crit}°C`] },
         { cells: ['Array / Webhook cooldown', `Array ${a.array_warn}% / ${a.array_crit}% · Cooldown ${a.cooldown_minutes}m`] },
         { cells: ['Webhooks / Quiet hours', `${a.webhooks_count} configured · quiet ${a.quiet_hours || 'off'}${a.in_quiet_hours ? ' (active now)' : ''} · AI filter ${a.ai_filter_webhooks ? 'on' : 'off'}`] },
-        { cells: ['AI triage & assistant', h.ai?.enabled ? `${h.ai.provider} (${h.ai.model}) · auto-triage ${h.ai.auto_triage ? 'on' : 'off'}` : 'disabled'] },
+        { cells: ['AI triage & assistant', h.ai?.enabled ? `${h.ai.provider} (${h.ai.model}) · auto-triage ${h.ai.auto_triage ? 'on' : 'off'} · auto fixes ${h.ai.auto_suggest ? 'on' : 'off'} · logs sent with fixes ${h.ai.include_logs ? 'on' : 'off'}` : 'disabled'] },
         { cells: ['Iframe token auth', h.embed?.enabled ? `enabled (${h.embed.read_only ? 'read-only' : 'full control'}) · origins: ${(h.embed.frame_ancestors || []).join(', ') || 'none (framing blocked)'}` : 'disabled'] },
       ]);
 
