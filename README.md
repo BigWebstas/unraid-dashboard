@@ -59,6 +59,12 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
   stopped auto-start containers, crashed VMs, and unread Unraid warnings/alerts into a top
   banner with 1h/24h snoozing, per-server maintenance mode (`maint`), optional browser desktop
   notifications, webhook quiet hours (`quiet_hours`), and AI-filtered outbound webhooks.
+- **Suggested fixes (optional, needs AI)**: each warning and critical alert gets a short cause,
+  up to four steps and any risk, shown under the alert. They are generated on dashboard load and
+  by `tools/poll.php`, cached for 7 days or until the alert changes, and skipped for snoozed
+  alerts and servers in maintenance (`suggest fix` asks anyway). The provider receives the alert,
+  the related container, disk or notification details and server names; no logs, keys or serial
+  numbers. Nothing is run automatically. Set `ai.auto_suggest` to `false` for on-request only.
 - **History**: each server keeps an **Availability** record (outages and restarts, 90 days, with
   30-day uptime), a **Capacity trend** (daily readings; after 7 days it shows growth and when the
   array or a pool will fill), and per-disk 14-day temperature ranges. Alerts cover restarts in

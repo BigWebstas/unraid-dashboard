@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, maintText, untilClock, noteDomId } from './dom.js?v=1.5.0';
-import { stored, store } from './ui.js?v=1.5.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, maintText, untilClock, noteDomId } from './dom.js?v=1.6.0';
+import { stored, store } from './ui.js?v=1.6.0';
 
 const NOTIFY_KEY = 'unraid-desktop-alerts';
 let showSnoozed = false;
@@ -225,6 +225,21 @@ function renderTriageSummary(servers, ctx) {
   return box;
 }
 
+// The AI's text is shown, never acted on.
+function fixDetails(a, ctx, again) {
+  const key = `fix-${a.id}`;
+  const body = el('div', 'fix-body',
+    a.fix.steps.length ? el('ol', '', ...a.fix.steps.map(step => el('li', '', step))) : null,
+    a.fix.caution ? el('p', 'warn', `▲ Caution: ${a.fix.caution}`) : null,
+    el('p', 'muted fix-note', `Suggested by AI (${a.fix.provider}). Check each step before running it.`, again ? ' ' : null, again));
+  const d = el('details', 'alert-fix', el('summary', '', el('span', 'pill ai-monitor', 'fix'), ' ', a.fix.summary || 'Suggested steps'), body);
+  d.dataset.key = key;
+  d.querySelector('summary').dataset.fk = 'fix';
+  d.open = ctx.open.has(key);
+  d.addEventListener('toggle', () => { if (d.isConnected) { if (d.open) ctx.open.add(key); else ctx.open.delete(key); } });
+  return d;
+}
+
 export function renderAlerts(alertsBox, alerts, servers, ctx) {
   const activeAlerts = alerts.filter(a => !a.snoozed_until);
   const snoozedAlerts = alerts.filter(a => a.snoozed_until);
@@ -336,6 +351,15 @@ export function renderAlerts(alertsBox, alerts, servers, ctx) {
       el('span', 'alert-text', pill, ' ', go, a.detail ? ` — ${a.detail}` : ''),
       btns);
     li.dataset.row = a.id;
+    const aiNow = ctx.getAiInfo();
+    const askAgain = label => {
+      const b = el('button', 'small', label);
+      b.type = 'button';
+      b.addEventListener('click', () => ctx.actGlobal({ action: 'ai_suggest', id: a.id }, `Suggest fix for ${a.title}`));
+      return b;
+    };
+    if (a.fix) li.append(fixDetails(a, ctx, aiNow.enabled && !ctx.readOnly ? askAgain('ask again') : null));
+    else if (aiNow.enabled && !ctx.readOnly) btns.prepend(askAgain('suggest fix'));
     return li;
   })) : null;
 

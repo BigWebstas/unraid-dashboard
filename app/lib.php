@@ -430,6 +430,7 @@ function ai_config(): array
         'base_url'    => $baseUrl,
         'enabled'     => $enabled,
         'auto_triage' => $enabled && (bool) ($user['auto_triage'] ?? true),
+        'auto_suggest' => $enabled && (bool) ($user['auto_suggest'] ?? true),
     ];
 }
 

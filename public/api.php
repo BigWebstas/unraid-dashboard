@@ -216,6 +216,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         dispatch_alert_webhooks($rawAlerts, $cfg, $status);
     }
     $alertInfo = attach_alert_state($rawAlerts);
+    $alertInfo['alerts'] = attach_cached_fixes($alertInfo['alerts'], $status, $ai);
     header('Content-Type: application/json');
     echo json_encode([
         'time'        => $snap['time'],
@@ -227,6 +228,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         'ai'          => [
             'enabled'     => $ai['enabled'],
             'auto_triage' => $ai['auto_triage'],
+            'auto_suggest' => $ai['auto_suggest'],
             'provider'    => $ai['provider'],
             'model'       => $ai['model'],
         ],
@@ -263,8 +265,8 @@ $id = is_array($in) && is_string($in['id'] ?? null) ? $in['id'] : '';
 $ids = is_array($in) && is_array($in['ids'] ?? null) ? $in['ids'] : [];
 $importance = is_array($in) && is_string($in['importance'] ?? null) ? $in['importance'] : null;
 $minutes = is_array($in) && is_numeric($in['minutes'] ?? null) ? (int) $in['minutes'] : 60;
-// Background auto-triage never extends the idle session timeout.
-if (!$viaToken && !($action === 'ai_triage' && is_array($in) && !empty($in['auto']))) {
+// Background AI runs never extend the idle session timeout.
+if (!$viaToken && !(in_array($action, ['ai_triage', 'ai_suggest'], true) && is_array($in) && !empty($in['auto']))) {
     $_SESSION['seen'] = time();
 }
 session_write_close();
@@ -302,6 +304,21 @@ if ($action === 'ai_triage') {
     [$status, $result] = triage_notifications($servers, $key !== '' ? $key : null, $force);
     if ($status !== 200) {
         fail($status, is_string($result) ? $result : 'AI triage failed');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($action === 'ai_suggest') {
+    set_time_limit(220);
+    $ai = ai_config();
+    // Alerts are worked out here; the browser only names which one to ask about again.
+    $stAll = attach_cached_triage(status_all_cached($servers, true)['servers'], $ai);
+    $alAll = attach_alert_state(evaluate_alerts($stAll, alert_config()))['alerts'];
+    [$status, $result] = suggest_alert_fixes($stAll, $alAll, $id !== '' ? $id : null);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'AI suggestions failed');
     }
     header('Content-Type: application/json');
     echo json_encode($result);

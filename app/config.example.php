@@ -53,6 +53,7 @@ return [
         'api_key'     => '',
         'model'       => '',   // optional override
         'auto_triage' => true, // automatically triage new unread notifications on load and poll
+        'auto_suggest' => true, // automatically suggest fixes for new warning and critical alerts
     ],
 
     // Optional token authentication for embedding inside an iframe (e.g. Home Assistant).

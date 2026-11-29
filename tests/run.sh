@@ -347,12 +347,41 @@ check "ai triage cache guarded" "$(head -1 "$T/data/ai-triage.php")" '<?php exit
 S_AI=$(c "$U/api.php")
 check "ai triage cached on status" "$S_AI" '"summary":"disk2 read errors detected"'
 check "ai triage needs csrf" "$(post bad '{"server":"a","action":"ai_triage"}')" "Bad token"
+# Suggested fixes (the poll run above may already have cached some; start clean).
+rm -f "$T/data/ai-fixes.php" "$T/webhooks.log.fixes"
+check "ai suggest needs csrf" "$(post bad '{"action":"ai_suggest"}')" "Bad token"
+post "$TOKEN" '{"action":"alert_snooze","id":"a:port_conflict","minutes":60}' >/dev/null
+check "ai suggests fixes" "$(post "$TOKEN" '{"action":"ai_suggest","auto":true}')" "AI suggested fixes for"
+FIXED=$(c "$U/api.php")
+check "fix attached to critical alert" "$FIXED" '"fix":{"summary":"Gemini fix for Disk disk2 fault"'
+check "fix attached to warning alert" "$FIXED" 'Gemini fix for Container plex unhealthy'
+[[ "$FIXED" != *'Gemini fix for 1 Docker port conflict'* ]] && echo "ok   snoozed alert not sent" || { echo "FAIL snoozed alert sent"; fails=1; }
+SENT=$(cat "$T/webhooks.log.fixes")
+[[ "$SENT" != *test-key* && "$SENT" != *SER-* && "$SENT" != *127.0.0.1* && "$SENT" != *192.168.1.140:32400/* ]] && echo "ok   no keys, serials or web URLs sent to AI" || { echo "FAIL secrets in AI prompt"; fails=1; }
+BEFORE=$(wc -l <"$T/webhooks.log.fixes")
+check "cached fixes not asked again" "$(post "$TOKEN" '{"action":"ai_suggest"}')" "No new suggestions"
+[[ $(wc -l <"$T/webhooks.log.fixes") -eq $BEFORE ]] && echo "ok   no second AI call" || { echo "FAIL AI called again"; fails=1; }
+check "ask again for one alert" "$(post "$TOKEN" '{"action":"ai_suggest","id":"a:port_conflict"}')" "AI suggested fixes for 1 alert"
+check "ask again unknown alert" "$(post "$TOKEN" '{"action":"ai_suggest","id":"a:nothing"}')" "no longer active"
+post "$TOKEN" '{"action":"alert_unsnooze_all"}' >/dev/null
+# A failing provider is not retried straight away.
+rm -f "$T/data/ai-fixes.php"
+sed -i "s|test-gemini-key|wrong-key|" "$T/config.php"; sleep 3
+check "ai suggest provider error" "$(post "$TOKEN" '{"action":"ai_suggest"}')" "Bad Gemini key"
+check "failed alerts wait before retry" "$(post "$TOKEN" '{"action":"ai_suggest"}')" "No new suggestions"
+[[ $(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/ai.php"; $f=ai_sanitize_fix(["summary"=>str_repeat("é",500),"steps"=>[1,"ok"]]); echo json_encode($f) !== false && count($f["steps"])===1 ? "good" : "bad";') == good ]] && echo "ok   long and odd AI text trimmed safely" || { echo "FAIL AI text trimming"; fails=1; }
+sed -i "s|wrong-key|test-gemini-key|" "$T/config.php"; sleep 3
+rm -f "$T/data/ai-fixes.php"
+check "cli poll suggests fixes" "$(UNRAID_DASH_CONFIG="$T/config.php" php tools/poll.php --alerts-only)" "ai_fixes="
+
 # Switch provider to Claude and verify Claude Messages API adapter end-to-end.
 sed -i "s|'provider'=>'gemini'|'provider'=>'claude'|; s|'api_key'=>'test-gemini-key'|'api_key'=>'test-claude-key'|; s|'model'=>'gemini-2.5-flash'|'model'=>'claude-sonnet-4-5'|; s|127.0.0.1:8791/gemini|127.0.0.1:8791/claude|" "$T/config.php"
 sleep 3
 AI_C=$(post "$TOKEN" '{"action":"ai_triage"}')
 check "ai triage claude" "$AI_C" '"provider":"claude"'
 check "ai triage claude result" "$AI_C" '"priority":"action_needed"'
+check "claude suggests fixes" "$(post "$TOKEN" '{"action":"ai_suggest","id":"a:disk_health:disk2"}')" "AI suggested fixes for 1 alert"
+check "claude fix shown" "$(c "$U/api.php")" 'Claude fix for Disk disk2 fault'
 check "dismiss selected" "$(post "$TOKEN" '{"server":"a","action":"dismiss_selected","ids":["n:1","n:2"]}')" "2 notifications dismissed"
 check "dismiss selected empty" "$(post "$TOKEN" '{"server":"a","action":"dismiss_selected","ids":[]}')" "Select 1 to 100 notifications"
 check "dismiss by importance" "$(post "$TOKEN" '{"server":"a","action":"dismiss_all","importance":"WARNING"}')" "All warning notifications dismissed"

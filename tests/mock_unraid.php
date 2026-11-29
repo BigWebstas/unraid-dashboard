@@ -1,5 +1,14 @@
 <?php
 // Fake Unraid GraphQL API (plus webhook & AI provider mocks) for tests: php -S 127.0.0.1:8791 tests/mock_unraid.php
+function mock_fixes(string $body, string $label): string
+{
+    $req = json_decode($body, true);
+    $prompt = $req['contents'][0]['parts'][0]['text'] ?? $req['messages'][0]['content'] ?? '';
+    $items = json_decode(substr($prompt, strpos($prompt, "\n") + 1), true) ?: [];
+    return json_encode(['items' => array_map(fn($x) => ['ref' => $x['ref'], 'summary' => "$label fix for {$x['title']}",
+        'steps' => ['Check the logs <img src=x onerror=alert(1)>', 'Restart it'], 'caution' => 'Restarting causes downtime'], $items)]);
+}
+
 $uri = $_SERVER['REQUEST_URI'] ?? '/';
 if (str_starts_with($uri, '/webhook')) {
     $sink = getenv('MOCK_WEBHOOK_LOG');
@@ -16,7 +25,11 @@ if (str_starts_with($uri, '/gemini/')) {
         return;
     }
     $body = file_get_contents('php://input');
+    if (str_contains($body, 'Suggest resolutions') && ($log = getenv('MOCK_WEBHOOK_LOG'))) {
+        file_put_contents("$log.fixes", $body . "\n", FILE_APPEND | LOCK_EX);
+    }
     $reply = match (true) {
+        str_contains($body, 'Suggest resolutions') => mock_fixes($body, 'Gemini'),
         str_contains($body, 'Recent logs:') => json_encode(['severity' => 'warn', 'summary' => 'Container listening normally with minor warnings', 'root_cause' => 'Test log output', 'steps' => ['Check config', 'Monitor next restart']]),
         str_contains($body, 'Question:') => json_encode(['answer' => 'MOCK has 8.5 TB free on the array.', 'bullets' => ['MOCK array is STARTED']]),
         str_contains($body, 'Live Unraid fleet snapshot:') => json_encode(['overall' => 'attention', 'headline' => 'MOCK needs disk2 check; DOWN is offline.', 'highlights' => ['1 server offline', 'disk2 has 3 errors'], 'actions' => [['server' => 'MOCK', 'priority' => 'critical', 'item' => 'disk2 errors', 'recommendation' => 'Run SMART test']]]),
@@ -43,6 +56,7 @@ if (str_starts_with($uri, '/claude/v1/messages')) {
     }
     $body = file_get_contents('php://input');
     $reply = match (true) {
+        str_contains($body, 'Suggest resolutions') => mock_fixes($body, 'Claude'),
         str_contains($body, 'Recent logs:') => json_encode(['severity' => 'crit', 'summary' => 'Claude detected log failure', 'root_cause' => 'OOM kill', 'steps' => ['Increase memory limit']]),
         str_contains($body, 'Question:') => json_encode(['answer' => 'Claude sees 8.5 TB free on MOCK.', 'bullets' => []]),
         str_contains($body, 'Live Unraid fleet snapshot:') => json_encode(['overall' => 'attention', 'headline' => 'Claude fleet brief ready.', 'highlights' => ['Check disk2'], 'actions' => []]),

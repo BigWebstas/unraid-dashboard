@@ -280,6 +280,18 @@ async function tests() {
   ok('SMART notification jumps to the notification', await eventually(`document.querySelector('details[data-key="a-alerts"]').open || document.querySelector('details[data-key="c-alerts"]').open`));
   await click(Q('.alert-more'));
 
+  // Suggested fixes
+  const fix = `document.querySelector('.alert-list .alert-fix')`;
+  ok('alerts show suggested fixes', await eventually(`!!${fix} && ${fix}.textContent.includes('fix for')`, 15000));
+  ok('every listed alert has one', await eventually(`[...document.querySelectorAll('.alert-list > li')].every(li => li.querySelector('.alert-fix'))`, 15000));
+  await click(`${fix}.querySelector('summary')`);
+  ok('fix steps and caution shown', await js(`${fix}.open && ${fix}.querySelectorAll('ol li').length === 2 && ${fix}.textContent.includes('Caution')`));
+  ok('AI text is not treated as markup', await js(`!document.querySelector('.alert-fix img')`));
+  await refresh();
+  ok('open fix stays open across refresh', await js(`${fix}.open`));
+  await click(byText('.alert-fix button', 'ask again'));
+  ok('ask again works', await eventually(`document.getElementById('toasts').textContent.includes('AI suggested fixes for 1 alert')`));
+
   // Long alert list
   const alertRows = `document.querySelectorAll('.alert-list > li').length`;
   ok('long alert list starts short', await js(alertRows) === 5);

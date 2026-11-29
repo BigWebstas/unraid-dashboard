@@ -73,6 +73,11 @@ if (!$metricsOnly) {
     $alerts = evaluate_alerts($status, $cfg);
     $sent = dispatch_alert_webhooks($alerts, $cfg, $status);
     $summary[] = 'alerts=' . count($alerts) . ' webhooks_sent=' . $sent;
+    // After the webhooks, so a slow AI never delays a notification.
+    if ($ai['auto_suggest']) {
+        [$st, $res] = suggest_alert_fixes($status, attach_alert_state($alerts)['alerts']);
+        $summary[] = $st === 200 ? 'ai_fixes=' . $res['added'] : 'ai_fix_error=' . (is_string($res) ? $res : $st);
+    }
     if ($aiNote !== '') {
         $summary[] = $aiNote;
     }

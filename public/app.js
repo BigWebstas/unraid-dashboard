@@ -1,9 +1,9 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.5.0';
-import { initModals } from './js/modals.js?v=1.5.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.5.0';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.5.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.5.0';
+import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.6.0';
+import { initModals } from './js/modals.js?v=1.6.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.6.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.6.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.6.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -36,12 +36,14 @@ let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, 
 let serverThresholds = {};
 let problemsOnly = stored('unraid-problems-only', false) === true;
 let failures = 0, dataTime = 0, renderPending = false;
-let aiInfo = { enabled: false, auto_triage: false, provider: '', model: '' };
+let aiInfo = { enabled: false, auto_triage: false, auto_suggest: false, provider: '', model: '' };
 let maintenance = {};
 let lastServers = [];
 let lastAlerts = [];
 let refreshTimer = null;
 let autoTriaging = false;
+let suggesting = false;
+const suggestTried = new Map();
 const autoTriageTried = new Map();
 let active = true, loading = false, again = false;
 
@@ -152,6 +154,7 @@ const sharedCtx = {
   dockerFilter,
   noteFilter,
   noteSelected,
+  readOnly: isReadOnly,
   problemsOnly: () => problemsOnly,
   flushRender,
   jumpToAlert,
@@ -201,6 +204,28 @@ async function maybeAutoTriage(servers) {
   }
 }
 
+// Quietly ask for fixes to alerts that have none; the server caches and rate-limits them.
+async function maybeSuggestFixes(alerts) {
+  if (isReadOnly || !aiInfo.enabled || !aiInfo.auto_suggest || suggesting) return;
+  const now = Date.now();
+  const missing = alerts.filter(a => !a.fix && !a.snoozed_until && now - (suggestTried.get(a.id) || 0) >= 15 * 60 * 1000);
+  if (!missing.length) return;
+  for (const a of missing) suggestTried.set(a.id, now);
+  suggesting = true;
+  try {
+    const r = await request('api.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ action: 'ai_suggest', auto: true }),
+    });
+    if (r.added) load(false);
+  } catch (e) {
+    toast(`AI suggestions failed: ${e.message}`, { bad: true });
+  } finally {
+    suggesting = false;
+  }
+}
+
 async function load(afterAction, opts = {}) {
   if (loading) { again ||= afterAction === true; return; }
   loading = true;
@@ -228,11 +253,12 @@ async function load(afterAction, opts = {}) {
     dataTime = data.time * 1000;
     showStale();
     const stamp = new Date(data.time * 1000).toLocaleTimeString();
-    document.getElementById('updated').textContent = data.cached ? `Cached ${stamp} · refreshing…` : `Updated ${stamp}`;
+    // A just-fetched cached copy is current; only an old first paint is followed by a live fetch.
+    const refreshing = Boolean(opts.cached && data.cached && (Date.now() / 1000 - data.time) > 12);
+    document.getElementById('updated').textContent = refreshing ? `Cached ${stamp} · refreshing…` : `Updated ${stamp}`;
     maybeAutoTriage(lastServers);
-    if (opts.cached && data.cached && (Date.now() / 1000 - data.time) > 12) {
-      triggerLiveFollowup = true;
-    }
+    maybeSuggestFixes(alerts);
+    triggerLiveFollowup = refreshing;
   } catch (e) {
     document.getElementById('updated').textContent = `Refresh failed: ${e.message}`;
     failures++;

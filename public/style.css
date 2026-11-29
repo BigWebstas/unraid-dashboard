@@ -192,6 +192,15 @@ button.alert-link { background: none; border: 0; padding: 0; text-align: left; f
 .pin .actions { justify-content: flex-start; }
 .flag.ok { color: var(--ok); }
 body.stale #pins { opacity: 0.55; filter: grayscale(0.7); }
+.alert-list > li { flex-wrap: wrap; }
+.alert-list > li > .alert-text { flex: 1 1 0; }
+.alert-fix { flex: 0 0 100%; margin: 0; padding: 0; border: 0; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.alert-fix summary { font-weight: normal; }
+.fix-body { margin: 6px 0 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.fix-body ol { margin: 0; padding-left: 20px; }
+.alert-list .fix-body li { display: list-item; padding: 2px 0; border: 0; }
+.fix-body p { margin: 6px 0 0; }
+.fix-note { font-size: 12px; }
 .alert-more { margin-top: 6px; }
 .smart-notes { list-style: none; padding: 0; margin: 8px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 .smart-notes li { padding: 4px 0; }
