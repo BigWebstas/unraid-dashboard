@@ -29,7 +29,7 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
   'embed'=>['token'=>'${TOKEN}','read_only'=>false,'frame_ancestors'=>[]],
   'servers'=>[
     'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
-    'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
+    'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],'alerts'=>['cpu_temp_warn'=>60]],
     'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
   ],
 ];`);
@@ -38,6 +38,13 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
 mkdirSync(join(TMP, 'data'));
 const hourAgo = Math.floor(Date.now() / 1000) - 3600;
 writeFileSync(join(TMP, 'data', 'smart-state.php'), `<?php exit; ?>\n${JSON.stringify({ servers: { a: { 'SER-LOST': { unknown_since: hourAgo } }, c: { 'SER-LOST': { unknown_since: hourAgo } } } })}`);
+
+// Ten days of history on MOCK: an array filling up, and a disk that used to run cooler.
+const dayName = back => new Date(Date.now() - back * 86400000).toLocaleDateString('en-CA', { timeZone: 'UTC' });
+const past = [...Array(10).keys()].map(i => i + 1);
+const seed = (file, data) => writeFileSync(join(TMP, 'data', file), `<?php exit; ?>\n${JSON.stringify(data)}`);
+seed('capacity.php', { at: 0, servers: { a: { 'array:Array': Object.fromEntries(past.map(d => [dayName(d), [24000000000 - d * 100000000, 32500000000]])) } } });
+seed('disk-trends.php', { servers: { a: { disk1: { errors: 0, rises: [], days: Object.fromEntries(past.map(d => [dayName(d), [20, 22]])) } } } });
 
 async function until(probe, ms = 8000) {
   const end = Date.now() + ms;
@@ -241,7 +248,8 @@ async function tests() {
   await click(Q('#graphs-toggle'));
   const limitsOn = title => `[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === '${title}').querySelectorAll('.limit').length`;
   ok('disk temperature limit lines', await eventually(`${limitsOn('Hottest disk temp')} === 3`));
-  ok('CPU temperature limit lines', await eventually(`${limitsOn('CPU temperature')} === 2`));
+  ok('CPU temperature limit lines include the server override', await eventually(`${limitsOn('CPU temperature')} === 3`));
+  ok('override line is labelled', await js(`[...document.querySelectorAll('.limit-label')].some(n => n.textContent.startsWith('MOCK2 CPU warn'))`));
   await click(Q('.legend-btn'));
   ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
   await js('window.__legend = document.activeElement');
@@ -312,8 +320,48 @@ async function tests() {
   await click(Q('#stale-retry'));
   ok('stale banner clears on recovery', await eventually(`${Q('#stale')}.hidden && !document.body.classList.contains('stale')`));
 
+  // History sections
+  await load();
+  const text = sel => js(`document.querySelector('${sel}')?.textContent || ''`);
+  ok('capacity forecast shown', /Array full in about/.test(await text('details[data-key="a-capacity"] summary')));
+  ok('availability section shown', (await text('details[data-key="a-availability"]')).includes('Watching since'));
+  ok('unusually warm disk flagged', (await text('details[data-key="a-disks"] tr[data-row="disk1"]')).includes('+12°'));
+  await click(byText('.alert-more', 'Show all'));
+  ok('per-server limit raises its alert', (await text('#alerts')).includes('MOCK2: CPU running hot'));
+  await click(Q('.alert-more'));
+
+  // Pinned containers
+  if (!await js(`${Q('details[data-key="a-docker"]')}.open`)) await click(Q('details[data-key="a-docker"] > summary'));
+  await click(menuFor('a', 'plex'));
+  await click(byText('.rowmenu:popover-open button', 'pin'));
+  ok('pinned container appears', await eventually(`${Q('#pins .pin')}?.textContent.includes('plex')`));
+  await load();
+  ok('pin is remembered', await js(`document.querySelectorAll('#pins .pin').length === 1`));
+  await click(byText('#pins button', 'restart'));
+  ok('pinned action asks first', await js(`${Q('#confirm')}.open && ${Q('#confirm-yes')}.textContent === 'Restart container'`));
+  await click(Q('#confirm-no'));
+  await click(byText('#pins button', 'unpin'));
+  ok('unpin removes the strip', await eventually(`${Q('#pins')}.hidden`));
+
+  // Maintenance durations
+  const maint = `document.querySelector('#server-c h2 .menu-trigger')`;
+  await click(maint);
+  ok('maintenance offers durations', await js(`[...document.querySelectorAll('.rowmenu:popover-open button')].map(b => b.textContent).join() === '30 minutes,2 hours,8 hours,Until turned off'`));
+  await click(byText('.rowmenu:popover-open button', 'Until turned off'));
+  await click(Q('#confirm-yes'));
+  const head = `document.querySelector('#server-c h2').textContent`;
+  ok('open-ended maintenance shown', await eventually(`${head}.includes('maint until turned off')`));
+  await click(byText('#server-c h2 button', 'maint'));
+  await click(Q('#confirm-yes'));
+  ok('maintenance can be ended', await eventually(`!${head}.includes('until turned off')`));
+
+  // Long graph ranges
+  await click(Q('#range button[data-window="604800"]'));
+  ok('7 day range', await eventually(`[...document.querySelectorAll('#charts svg text')].some(n => n.textContent === '-7d')`));
+  await click(Q('#range button[data-window="300"]'));
+
   // Layout
-  await js(`localStorage.setItem('unraid-open-sections', '["a-docker","a-disks","c-vms"]')`);
+  await js(`localStorage.setItem('unraid-open-sections', '["a-docker","a-disks","a-capacity","a-availability","c-vms"]')`);
   await load();
   let wide = await wideTables();
   ok('no sideways table scroll on desktop', wide.length === 0, wide);

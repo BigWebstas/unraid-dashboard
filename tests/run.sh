@@ -30,9 +30,11 @@ cat >"$T/config.php" <<EOF
         'read_only'=>false,
         'frame_ancestors'=>['https://ha.example.com'],
     ],
+    'summary'=>['token'=>'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'],
     'servers'=>[
         'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
-        'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
+        'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],
+              'alerts'=>['cpu_temp_warn'=>99,'disk_temp_warn'=>50,'webhooks'=>1]],
     ],
 ];
 EOF
@@ -163,6 +165,7 @@ check "alert unsnooze all" "$(post "$TOKEN" '{"action":"alert_unsnooze_all"}')" 
 check "maintenance mode start" "$(post "$TOKEN" '{"server":"a","action":"server_maintenance","minutes":120}')" "MOCK: maintenance mode active"
 S_MAINT=$(c "$U/api.php")
 check "maintenance flag on alert" "$S_MAINT" '"in_maintenance":true'
+check "maintenance until turned off" "$(post "$TOKEN" '{"server":"a","action":"server_maintenance","minutes":-1}')" "maintenance mode active until turned off"
 check "maintenance mode end" "$(post "$TOKEN" '{"server":"a","action":"server_maintenance","minutes":0}')" "MOCK: maintenance mode ended"
 H=$(c "$U/api.php?view=health")
 check "health endpoint data_dir" "$H" '"data_dir_writable":true'
@@ -176,6 +179,19 @@ check "embed api via X-Auth-Token" "$(curl -s -H "X-Auth-Token: $EMB_TOK" "$U/ap
 check "embed api via Bearer" "$(curl -s -H "Authorization: Bearer $EMB_TOK" "$U/api.php?cached=1")" '"servers":['
 check "embed post allowed" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","id":"a:3","action":"stop"}' $U/api.php)" "plex: stop done"
 check "embed bad token refused" "$(curl -s -H "X-Auth-Token: wrongtokenwrongtokenwrongtokenwrong" "$U/api.php")" "Invalid token"
+SUM_TOK=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+cp "$T/data/auth-state.php" "$T/auth-state.bak"
+SUM=$(curl -s -H "X-Auth-Token: $SUM_TOK" "$U/api.php?view=summary")
+check "summary feed" "$SUM" '"online":1,"total":2'
+check "summary per server" "$SUM" '"array_percent":73.8'
+[[ "$SUM" != *test-key* && "$SUM" != *127.0.0.1* && "$SUM" != *SER-* && "$SUM" != *csrf* ]] && echo "ok   summary leaks nothing" || { echo "FAIL summary leaked detail"; fails=1; }
+check "summary accepts bearer" "$(curl -s -H "Authorization: Bearer $SUM_TOK" "$U/api.php?view=summary")" '"alerts_critical":'
+check "summary token cannot read status" "$(curl -s -H "X-Auth-Token: $SUM_TOK" "$U/api.php")" "Invalid token"
+check "summary token cannot act" "$(curl -s -H "X-Auth-Token: $SUM_TOK" -d '{"server":"a","id":"a:3","action":"stop"}' "$U/api.php?view=summary")" "Invalid token"
+check "embed token is not a summary token" "$(curl -s -H "X-Auth-Token: $EMB_TOK" "$U/api.php?view=summary")" "Invalid token"
+check "summary needs a token" "$(curl -s "$U/api.php?view=summary")" "Invalid token"
+# Those refusals count towards the shared lockout; undo them for the tests that follow.
+cp "$T/auth-state.bak" "$T/data/auth-state.php"
 sed -i "s|'read_only'=>false|'read_only'=>true|" "$T/config.php"
 sleep 3
 check "embed read_only blocks post" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","id":"a:3","action":"stop"}' $U/api.php)" "Read-only embed token"
@@ -185,6 +201,76 @@ sleep 3
 check "audit log" "$(cat "$T/data/audit.log.php")" "action=stop server=MOCK container=plex result=ok"
 check "audit log vm" "$(cat "$T/data/audit.log.php")" "action=vm_start server=MOCK vm=win11 result=ok"
 check "audit log parity" "$(cat "$T/data/audit.log.php")" "action=parity_start server=MOCK result=ok"
+
+check "server override advertised" "$(c "$U/api.php")" '"server_thresholds":{"b":{"cpu_temp_warn":99,"disk_temp_warn":50}}'
+check "history on status" "$S" '"availability":{"since":'
+
+# Alert rules fed with synthetic status: argv[1] is a PHP expression for one server entry.
+alerts() { UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/unraid.php"; require "app/alerts.php"; $s=eval("return $argv[1];"); foreach(evaluate_alerts([$s+["name"=>"A","reachable"=>true]],alert_config()) as $a) echo $a["kind"].";";' "$1"; }
+quiet() { [[ "$2" != *"$3"* ]] && echo "ok   $1" || { echo "FAIL $1: $2"; fails=1; }; }
+check "override raises one server's limit" "$(alerts '["key"=>"a","cpu_temp"=>85]')" "cpu_temp;"
+quiet "override leaves that server quiet" "$(alerts '["key"=>"b","cpu_temp"=>85]')" "cpu_temp"
+parity() { alerts "['key'=>'a','sections'=>['array'=>['state'=>'STARTED','parities'=>[['name'=>'parity']],'parityCheckStatus'=>['running'=>$3]],'parityHistory'=>[['date'=>gmdate('c',time()-$1*86400),'status'=>'$2']]]]"; }
+check "parity overdue" "$(parity 40 COMPLETED false)" "parity_overdue"
+quiet "recent parity check is fine" "$(parity 20 COMPLETED false)" "parity_overdue"
+check "cancelled check does not count" "$(parity 1 CANCELLED false)" "parity_overdue"
+quiet "running check silences overdue" "$(parity 40 COMPLETED true)" "parity_overdue"
+check "reboot alert" "$(alerts '["key"=>"a","history"=>["availability"=>["rebootedAt"=>1000]]]')" "reboot;"
+check "rising errors alert" "$(alerts '["key"=>"a","history"=>["disks"=>["disk1"=>["newErrors"=>2]]]]')" "disk_errors_rising"
+check "unusual heat alert" "$(alerts '["key"=>"a","history"=>["disks"=>["disk1"=>["rise"=>9]]]]')" "disk_temp_unusual"
+quiet "small rise is fine" "$(alerts '["key"=>"a","history"=>["disks"=>["disk1"=>["rise"=>4]]]]')" "disk_temp_unusual"
+
+# Recorders driven with a controlled clock and their own data folder.
+sed "s|$T/data|$T/hist|" "$T/config.php" >"$T/hist.php"
+cat >"$T/record.php" <<'PHP'
+<?php
+require 'app/lib.php'; require 'app/unraid.php';
+function srv($up, $boot, $used = 100, $temp = 30, $errors = 0) {
+    return ['key' => 'a', 'name' => 'A', 'reachable' => $up, 'errors' => [], 'sections' => $up ? ['info' => ['os' => ['uptime' => gmdate('c', $boot)]],
+        'array' => ['capacity' => ['kilobytes' => ['used' => $used, 'total' => 1000]], 'disks' => [['name' => 'disk1', 'temp' => $temp, 'numErrors' => $errors, 'fsSize' => 1, 'fsUsed' => 0]]]] : []];
+}
+$h = fn($s, $t) => record_history([$s], $t)[0]['history'];
+$t = strtotime('2026-03-01 00:00:00 UTC');
+for ($i = 0; $i <= 12; $i++) $h(srv(true, 1000), $t + $i * 300);
+$h(srv(false, 1000), $t + 3900); $h(srv(false, 1000), $t + 4200);
+$a = $h(srv(true, 1000), $t + 4500)['availability'];
+echo 'outage=', $a['events'][0]['to'] - $a['events'][0]['at'], ' uptime=', $a['uptimePct'], "
+";
+$a = $h(srv(true, $t + 4600), $t + 4800)['availability'];
+echo 'reboot=', $a['rebootedAt'] === $t + 4600 ? 'yes' : 'no', "
+";
+$h(srv(false, 0), $t + 5100);
+$a = $h(srv(true, $t + 4600, 110), $t + 90000)['availability'];
+$o = array_values(array_filter($a['events'], fn($e) => $e['type'] === 'outage'))[0];
+echo 'unwatched=', $o['to'] - $o['at'], ' flag=', !empty($o['unverified']) ? 'yes' : 'no', "
+";
+for ($d = 2; $d <= 11; $d++) $last = $h(srv(true, $t + 4600, 100 + 10 * $d, 30, 0), $t + $d * 86400);
+$v = $last['capacity'][0];
+echo 'growth=', $v['perDay'], ' left=', $v['daysLeft'], "
+";
+$d = (array) $h(srv(true, $t + 4600, 220, 42, 3), $t + 12 * 86400)['disks'];
+echo 'rise=', $d['disk1']['rise'], ' new=', $d['disk1']['newErrors'], "
+";
+$d = (array) $h(srv(true, $t + 4600, 220, 30, 3), $t + 14 * 86400)['disks'];
+echo 'later=', $d['disk1']['newErrors'], "
+";
+$early = growth_per_day([1 => 5.0, 4 => 9.0]);
+echo 'early=', $early === null ? 'none' : $early, "
+";
+PHP
+REC=$(UNRAID_DASH_CONFIG="$T/hist.php" php "$T/record.php")
+check "outage recorded" "$REC" "outage=600"
+check "reboot detected" "$REC" "reboot=yes"
+check "unwatched time not counted" "$REC" "unwatched=0 flag=yes"
+check "capacity forecast" "$REC" "growth=10 left=79"
+check "disk trend" "$REC" "rise=12 new=3"
+check "error rise expires" "$REC" "later=0"
+check "no forecast under a week" "$REC" "early=none"
+check "history files guarded" "$(head -qn1 "$T"/hist/{availability,capacity,disk-trends}.php | sort -u)" '<?php exit; ?>'
+
+HOURLY=$(UNRAID_DASH_CONFIG="$T/hist.php" php -r 'require "app/lib.php"; require "app/unraid.php"; $now=(int)(microtime(true)*1000); $h=intdiv($now-3*86400000,3600000)*3600000; foreach([[0,10,40],[300000,30,50]] as [$o,$cpu,$temp]) record_hourly_metrics(["b"=>$h+$o,"t"=>$h+$o,"n"=>1,"v"=>["a"=>["cpu"=>$cpu,"cpu_temp"=>$temp]]],$now); echo json_encode(record_and_fetch_metrics(config()["servers"],604800,0,false)["samples"]); echo "|", count(record_and_fetch_metrics(config()["servers"],86400,0,false)["samples"]);')
+check "7 day history from hourly buckets" "$HOURLY" '"cpu":20,"cpu_temp":50'
+check "24h window excludes older hours" "$HOURLY" '|0'
 
 M2=$(c "$U/api.php?view=metrics&window=3600")
 check "metrics cpu" "$M2" '"cpu":23.4'

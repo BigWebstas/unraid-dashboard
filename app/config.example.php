@@ -34,6 +34,8 @@ return [
         'cache_temp_crit'    => 65,
         'array_warn'         => 85,
         'array_crit'         => 95,
+        'parity_max_age_days' => 35,  // warn when the last completed parity check is older; 0 turns it off
+        'disk_temp_rise'     => 8,    // °C above a drive's previous 14-day high; 0 turns it off
         'cooldown_minutes'   => 30,
         'quiet_hours'        => '',   // optional e.g. '23:00-07:00' suppresses warn webhooks overnight (crit still fires)
         'ai_filter_webhooks' => true, // when AI is enabled, suppress Unraid notification webhooks if all items are AI-classified as noise/monitor
@@ -65,8 +67,15 @@ return [
         ],
     ],
 
+    // Optional read-only status feed for Home Assistant sensors: GET api.php?view=summary with
+    // the token in an X-Auth-Token header. Generate with: php tools/setup-summary.php
+    'summary' => [
+        'token' => '',    // >= 32 random characters; empty disables the feed
+    ],
+
     // One API key per server (Unraid: Settings > Management Access > API Keys).
     // 'protected' containers and 'protected_vms' can be viewed but never controlled from the page.
+    // A server may override any threshold above for itself, e.g. 'alerts' => ['cpu_temp_warn' => 85].
     'servers' => [
         'zuse' => ['name' => 'ZUSE', 'url' => 'http://192.168.1.140', 'api_key' => '', 'protected' => ['cortex'], 'protected_vms' => []],
         'clu'  => ['name' => 'CLU',  'url' => 'http://192.168.1.186', 'api_key' => '', 'protected' => [], 'protected_vms' => []],

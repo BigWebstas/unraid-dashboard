@@ -97,6 +97,40 @@ function check_embed_token(bool $allowQuery = false): ?bool
     return true;
 }
 
+/** Token for the read-only status summary (Home Assistant sensors). Separate from the embed token. */
+function summary_token(): string
+{
+    $t = trim((string) (config()['summary']['token'] ?? ''));
+    return strlen($t) >= 32 ? $t : '';
+}
+
+/** Validate a summary token against the shared lockout state. */
+function check_summary_token(): bool
+{
+    $presented = request_embed_token(false);
+    if ($presented === '' || summary_token() === '') {
+        return false;
+    }
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '-';
+    $status = with_state(function (array &$s) use ($presented, $ip): string {
+        $now = time();
+        $s['fails'] = array_values(array_filter($s['fails'], fn($f) => $now - $f[0] < 900));
+        $mine = count(array_filter($s['fails'], fn($f) => $f[1] === $ip));
+        if ($mine >= 5 || count($s['fails']) >= 30) {
+            return 'locked';
+        }
+        if (hash_equals(summary_token(), $presented)) {
+            return 'ok';
+        }
+        $s['fails'][] = [$now, $ip];
+        return 'bad';
+    });
+    if ($status !== 'ok') {
+        audit("summary_auth $status");
+    }
+    return $status === 'ok';
+}
+
 /** Security headers, HTTPS enforcement and a hardened session. Call first in every entry point. */
 function boot(): void
 {
@@ -244,6 +278,8 @@ function alert_config(): array
         'cache_temp_crit'    => 65,
         'array_warn'         => 85,
         'array_crit'         => 95,
+        'parity_max_age_days' => 35, // warn when the last completed parity check is older; 0 turns it off
+        'disk_temp_rise'     => 8,  // °C above a drive's previous 14-day high; 0 turns it off
         'cooldown_minutes'   => 30,
         'quiet_hours'        => '', // e.g. '23:00-07:00' suppresses warn webhooks overnight (crit still fires)
         'ai_filter_webhooks' => true,

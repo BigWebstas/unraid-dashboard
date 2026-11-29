@@ -59,6 +59,18 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
   stopped auto-start containers, crashed VMs, and unread Unraid warnings/alerts into a top
   banner with 1h/24h snoozing, per-server maintenance mode (`maint`), optional browser desktop
   notifications, webhook quiet hours (`quiet_hours`), and AI-filtered outbound webhooks.
+- **History**: each server keeps an **Availability** record (outages and restarts, 90 days, with
+  30-day uptime), a **Capacity trend** (daily readings; after 7 days it shows growth and when the
+  array or a pool will fill), and per-disk 14-day temperature ranges. Alerts cover restarts in
+  the last 24 hours, parity checks older than `parity_max_age_days` (default 35), disk error
+  counts that rose in 24 hours, and drives `disk_temp_rise` °C (default 8) above their usual
+  high. Graphs also offer 7 and 30 day ranges from hourly averages. All of this records only
+  while something polls, so schedule `tools/poll.php`. An outage means the dashboard host could
+  not reach the server.
+- **Per-server limits**: give a server entry its own `'alerts' => [...]` to override any shared
+  threshold, e.g. `'alerts' => ['cpu_temp_warn' => 85]`.
+- **Maintenance** lasts 30 minutes, 2 hours, 8 hours or until turned off. **Pinned containers**
+  (`pin` in a container's `⋯` menu) sit above the server cards, per browser.
 - **SMART limits**: Unraid's API reports only `OK` or `UNKNOWN` and no drive attributes, so the
   dashboard cannot detect a failing drive by itself. Rely on Unraid's own SMART monitoring with
   notifications enabled; unread SMART warnings are listed in each server's **SMART health**
@@ -86,6 +98,28 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
   unread notifications in the background on dashboard load and during `tools/poll.php` runs
   (set `'auto_triage' => false` for manual-only), caches results in `app/data/ai-triage.php`,
   links each category straight to the matching notifications, and adds `Dismiss N AI-noise`.
+
+## Home Assistant sensors
+
+Run `php tools/setup-summary.php`, then read the feed with the printed token. It is read-only,
+lists counts, temperatures and alert titles, and cannot open or control anything else. Failed
+attempts count towards the sign-in lockout.
+
+```yaml
+rest:
+  - resource: https://unraid.webstas.net/api.php?view=summary
+    headers:
+      X-Auth-Token: !secret unraid_summary_token
+    scan_interval: 60
+    sensor:
+      - name: Unraid critical alerts
+        value_template: "{{ value_json.alerts_critical }}"
+      - name: Unraid servers online
+        value_template: "{{ value_json.online }}"
+      - name: ZUSE array used
+        unit_of_measurement: "%"
+        value_template: "{{ value_json.servers.zuse.array_percent }}"
+```
 
 ## Security
 

@@ -1,9 +1,9 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.4.0';
-import { initModals } from './js/modals.js?v=1.4.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.4.0';
-import { serverCard } from './js/cards.js?v=1.4.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.4.0';
+import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.5.0';
+import { initModals } from './js/modals.js?v=1.5.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.5.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.5.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.5.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -14,6 +14,7 @@ if (location.search.includes('token=')) {
   try { history.replaceState(null, '', u.pathname + u.search + u.hash); } catch { /* ignore */ }
 }
 const root = document.getElementById('servers');
+const pinsBox = document.getElementById('pins');
 const fleetBox = document.getElementById('fleet');
 const alertsBox = document.getElementById('alerts');
 const staleBox = document.getElementById('stale');
@@ -27,10 +28,12 @@ const open = persistedSet('unraid-open-sections');
 const dockerFilter = new Map();
 const noteFilter = new Map();
 const noteSelected = new Map();
+const pins = persistedSet('unraid-pins');
 const RATE_KEY = 'unraid-refresh-ms';
 const THEME_KEY = 'unraid-theme';
 
-let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, cache_temp_crit: 65, cpu_temp_warn: 80, cpu_temp_crit: 90, array_warn: 85, array_crit: 95 };
+let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, cache_temp_crit: 65, disk_temp_rise: 8, cpu_temp_warn: 80, cpu_temp_crit: 90, array_warn: 85, array_crit: 95 };
+let serverThresholds = {};
 let problemsOnly = stored('unraid-problems-only', false) === true;
 let failures = 0, dataTime = 0, renderPending = false;
 let aiInfo = { enabled: false, auto_triage: false, provider: '', model: '' };
@@ -91,12 +94,21 @@ function renderAll() {
   // A refresh would close an open row menu, so wait until it is dismissed.
   if (rowMenuOpen()) { renderPending = true; return; }
   renderPending = false;
-  keepUiState([fleetBox, alertsBox, root], () => {
-    renderFleetSummary(fleetBox, lastServers, lastAlerts, thresholds, jumpTo);
+  keepUiState([fleetBox, alertsBox, pinsBox, root], () => {
+    renderFleetSummary(fleetBox, lastServers, lastAlerts, limitsFor, jumpTo);
     renderAlerts(alertsBox, lastAlerts, lastServers, sharedCtx);
     root.replaceChildren(...lastServers.map(s => serverCard(s, sharedCtx)));
+    const tiles = pinnedStrip(lastServers, pins, sharedCtx);
+    pinsBox.hidden = !tiles.length;
+    pinsBox.replaceChildren(...tiles);
   });
   applyBusy();
+}
+const limitsFor = key => ({ ...thresholds, ...(serverThresholds[key] || {}) });
+function togglePin(id) {
+  if (pins.has(id)) pins.delete(id); else pins.add(id);
+  // The menu that asked for this is closing; render once it has.
+  setTimeout(renderAll, 0);
 }
 const flushRender = () => setTimeout(() => { if (renderPending) renderAll(); }, 0);
 
@@ -124,7 +136,7 @@ function jumpTo(serverKey, section, row) {
   flash(node);
 }
 
-const ALERT_SECTION = { array_state: 'array', array_cap: 'array', parity_errors: 'array', disk_health: 'disks', disk_temp: 'disks', disk_smart: 'smart', disk_smart_lost: 'smart', ups: 'ups', port_conflict: 'docker', docker: 'docker', vm: 'vms', unraid_alert: 'alerts', unraid_warning: 'alerts' };
+const ALERT_SECTION = { reboot: 'availability', parity_overdue: 'parity-hist', disk_errors_rising: 'disks', disk_temp_unusual: 'disks', array_state: 'array', array_cap: 'array', parity_errors: 'array', disk_health: 'disks', disk_temp: 'disks', disk_smart: 'smart', disk_smart_lost: 'smart', ups: 'ups', port_conflict: 'docker', docker: 'docker', vm: 'vms', unraid_alert: 'alerts', unraid_warning: 'alerts' };
 function jumpToAlert(a) {
   if (a.kind === 'docker') {
     dockerFilter.set(a.server, a.id.split(':').slice(2).join(':'));
@@ -152,7 +164,9 @@ const sharedCtx = {
   postAction,
   jumpToNotification,
   getAiInfo: () => aiInfo,
-  getThresholds: () => thresholds,
+  getThresholds: key => limitsFor(key),
+  pins,
+  togglePin,
   getMaintenance: () => maintenance,
 };
 
@@ -199,6 +213,7 @@ async function load(afterAction, opts = {}) {
   try {
     const data = await request(`api.php?${params.toString()}`);
     if (data.thresholds) thresholds = data.thresholds;
+    serverThresholds = data.server_thresholds || {};
     if (data.ai) aiInfo = data.ai;
     maintenance = data.maintenance && typeof data.maintenance === 'object' ? data.maintenance : {};
     if (aiOpenBtn) aiOpenBtn.hidden = !aiInfo.enabled || isReadOnly;
@@ -206,7 +221,7 @@ async function load(afterAction, opts = {}) {
     const alerts = Array.isArray(data.alerts) ? data.alerts : [];
     lastServers = data.servers || [];
     lastAlerts = alerts;
-    chartApi.setThresholds(thresholds);
+    chartApi.setThresholds(thresholds, serverThresholds);
     renderAll();
     pushDesktopNotifications(alerts);
     failures = 0;

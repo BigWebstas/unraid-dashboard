@@ -1,6 +1,31 @@
 <?php
 declare(strict_types=1);
 
+// Settings a server entry may override with its own 'alerts' block.
+const SERVER_ALERT_KEYS = ['cpu_warn', 'cpu_crit', 'cpu_temp_warn', 'cpu_temp_crit', 'mem_warn', 'mem_crit',
+    'disk_temp_warn', 'disk_temp_crit', 'cache_temp_warn', 'cache_temp_crit', 'array_warn', 'array_crit',
+    'parity_max_age_days', 'disk_temp_rise'];
+
+/** The numeric overrides configured for one server. */
+function server_alert_overrides(string $key): array
+{
+    $own = config()['servers'][$key]['alerts'] ?? [];
+    return is_array($own) ? array_filter(array_intersect_key($own, array_flip(SERVER_ALERT_KEYS)), 'is_numeric') : [];
+}
+
+/** Time of the last parity check that finished, or null if the history holds none. */
+function last_parity_success(array $history): ?int
+{
+    $times = [];
+    foreach ($history as $run) {
+        $t = strtotime((string) ($run['date'] ?? ''));
+        if ($t !== false && strtoupper((string) ($run['status'] ?? '')) === 'COMPLETED') {
+            $times[] = $t;
+        }
+    }
+    return $times ? max($times) : null;
+}
+
 /** Evaluate threshold and health alerts across all servers from status_all() output. */
 function evaluate_alerts(array $serversStatus, array $cfg): array
 {
@@ -18,7 +43,9 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
         ];
     };
 
+    $shared = $cfg;
     foreach ($serversStatus as $s) {
+        $cfg = array_merge($shared, server_alert_overrides((string) $s['key']));
         if (!empty($s['errors']['config'])) {
             continue;
         }
@@ -27,6 +54,34 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
             continue;
         }
         $d = $s['sections'] ?? [];
+
+        // Unexpected restarts stay visible for a day. The id carries the boot time so each is new.
+        $rebooted = $s['history']['availability']['rebootedAt'] ?? null;
+        if ($rebooted) {
+            $add($s, 'warn', 'reboot', (string) $rebooted, 'Server restarted', 'Booted ' . date('M j H:i', (int) $rebooted));
+        }
+
+        // Parity check overdue (0 days turns it off)
+        $maxAge = (int) ($cfg['parity_max_age_days'] ?? 35);
+        if ($maxAge > 0 && !empty($d['array']['parities']) && !empty($d['parityHistory']) && empty($d['array']['parityCheckStatus']['running'])) {
+            $last = last_parity_success($d['parityHistory']);
+            $age = $last === null ? null : intdiv(time() - $last, 86400);
+            if ($age === null || $age > $maxAge) {
+                $add($s, 'warn', 'parity_overdue', '', 'Parity check overdue', $age === null ? 'No completed check in the history' : "Last completed $age days ago (limit $maxAge)");
+            }
+        }
+
+        // Disk trends: errors still climbing, or a drive far hotter than it has been
+        $rise = (float) ($cfg['disk_temp_rise'] ?? 8);
+        foreach ((array) ($s['history']['disks'] ?? []) as $dname => $trend) {
+            $trend = (array) $trend;
+            if (($trend['newErrors'] ?? 0) > 0) {
+                $add($s, 'warn', 'disk_errors_rising', (string) $dname, "Disk $dname errors rising", "+{$trend['newErrors']} in the last 24 hours");
+            }
+            if ($rise > 0 && ($trend['rise'] ?? null) !== null && $trend['rise'] >= $rise) {
+                $add($s, 'warn', 'disk_temp_unusual', (string) $dname, "Disk $dname unusually warm", sprintf('%.0f°C above its previous 14-day high', $trend['rise']));
+            }
+        }
 
         // CPU
         $cpu = $d['metrics']['cpu']['percentTotal'] ?? null;
@@ -234,7 +289,9 @@ function attach_alert_state(array $alerts): array
 /** Enable or clear per-server maintenance mode (silences all alerts & webhooks for that server). */
 function server_maintenance_action(string $serverKey, string $serverName, int $minutes): array
 {
-    if ($minutes <= 0) {
+    // -1 keeps maintenance on until someone turns it off.
+    $open = $minutes === -1;
+    if ($minutes <= 0 && !$open) {
         with_data_file('alert-state.php', ['snoozed' => [], 'maintenance' => [], 'sent' => []], function (array &$s) use ($serverKey): void {
             unset($s['maintenance'][$serverKey]);
         });
@@ -242,15 +299,15 @@ function server_maintenance_action(string $serverKey, string $serverName, int $m
         return [200, "$serverName: maintenance mode ended"];
     }
     $mins = max(15, min(1440, $minutes));
-    $until = time() + $mins * 60;
+    $until = time() + ($open ? 10 * 365 * 86400 : $mins * 60);
     with_data_file('alert-state.php', ['snoozed' => [], 'maintenance' => [], 'sent' => []], function (array &$s) use ($serverKey, $until): void {
         $now = time();
         $s['maintenance'] = array_filter($s['maintenance'] ?? [], fn($t) => (int) $t > $now);
         $s['maintenance'][$serverKey] = $until;
     });
-    audit("action=server_maintenance server=$serverName minutes=$mins result=ok");
+    audit("action=server_maintenance server=$serverName minutes=" . ($open ? -1 : $mins) . ' result=ok');
     $label = $mins >= 60 ? round($mins / 60, 1) . 'h' : "{$mins}m";
-    return [200, "$serverName: maintenance mode active for $label"];
+    return [200, "$serverName: maintenance mode active " . ($open ? 'until turned off' : "for $label")];
 }
 
 /** Snooze or unsnooze alerts in app/data/alert-state.php. */
@@ -520,4 +577,49 @@ function send_webhook_message(array $cfg, string $title, string $bodyText, array
         return [502, "Sent to $ok webhook(s); failed: " . implode(', ', $errors)];
     }
     return [200, "Delivered to $ok webhook" . ($ok === 1 ? '' : 's')];
+}
+
+/** Compact fleet status for outside automation: counts and alert titles, never keys or URLs. */
+function fleet_summary(array $status, array $alerts, int $time): array
+{
+    $servers = [];
+    foreach ($status as $s) {
+        $d = $s['sections'] ?? [];
+        $mine = array_filter($alerts, fn($a) => $a['server'] === $s['key'] && empty($a['snoozed_until']));
+        $kb = $d['array']['capacity']['kilobytes'] ?? [];
+        $temps = [];
+        foreach (['parities', 'disks', 'caches'] as $group) {
+            foreach ($d['array'][$group] ?? [] as $disk) {
+                if (is_numeric($disk['temp'] ?? null)) {
+                    $temps[] = $disk['temp'];
+                }
+            }
+        }
+        $containers = $d['docker']['containers'] ?? null;
+        $servers[$s['key']] = [
+            'name'             => $s['name'],
+            'online'           => !empty($s['reachable']),
+            'cpu_percent'      => isset($d['metrics']['cpu']['percentTotal']) ? round((float) $d['metrics']['cpu']['percentTotal'], 1) : null,
+            'memory_percent'   => isset($d['metrics']['memory']['percentTotal']) ? round((float) $d['metrics']['memory']['percentTotal'], 1) : null,
+            'cpu_temp'         => $s['cpu_temp'] ?? null,
+            'hottest_disk'     => $temps ? max($temps) : null,
+            'array_percent'    => (float) ($kb['total'] ?? 0) > 0 ? round(100 * (float) $kb['used'] / (float) $kb['total'], 1) : null,
+            'parity_running'   => !empty($d['array']['parityCheckStatus']['running']),
+            'containers_total' => $containers === null ? null : count($containers),
+            'containers_running' => $containers === null ? null : count(array_filter($containers, fn($c) => ($c['state'] ?? '') === 'RUNNING')),
+            'container_updates'  => $containers === null ? null : count(array_filter($containers, fn($c) => !empty($c['isUpdateAvailable']) && !is_dead_container($c))),
+            'alerts_critical'  => count(array_filter($mine, fn($a) => $a['severity'] === 'crit')),
+            'alerts_warning'   => count(array_filter($mine, fn($a) => $a['severity'] === 'warn')),
+        ];
+    }
+    $active = array_values(array_filter($alerts, fn($a) => empty($a['snoozed_until'])));
+    return [
+        'time'            => $time,
+        'online'          => count(array_filter($servers, fn($s) => $s['online'])),
+        'total'           => count($servers),
+        'alerts_critical' => count(array_filter($active, fn($a) => $a['severity'] === 'crit')),
+        'alerts_warning'  => count(array_filter($active, fn($a) => $a['severity'] === 'warn')),
+        'alerts'          => array_map(fn($a) => ['server' => $a['server_name'], 'severity' => $a['severity'], 'title' => $a['title']], $active),
+        'servers'         => (object) $servers,
+    ];
 }

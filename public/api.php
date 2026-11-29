@@ -7,6 +7,24 @@ require APP_DIR . '/alerts.php';
 require APP_DIR . '/ai.php';
 boot();
 
+// Read-only summary for automation. Its own token grants nothing else.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'summary') {
+    $allowed = check_summary_token();
+    // Frequent polling must not pile up session files.
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_destroy();
+    }
+    if (!$allowed) {
+        fail(401, 'Invalid token');
+    }
+    $snap = status_all_cached(config()['servers'], true);
+    $status = attach_cached_triage($snap['servers'], ai_config());
+    $info = attach_alert_state(evaluate_alerts($status, alert_config()));
+    header('Content-Type: application/json');
+    echo json_encode(fleet_summary($status, $info['alerts'], $snap['time']));
+    exit;
+}
+
 $tokenAuth = check_embed_token(false);
 $viaToken = $tokenAuth === true;
 if ($tokenAuth === false) {
@@ -118,6 +136,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
     echo json_encode([
         'php_version'       => PHP_VERSION,
         'os_family'         => PHP_OS_FAMILY,
+        'summary_enabled'   => summary_token() !== '',
+        'overrides'         => (object) array_filter(array_combine(array_column($servers, 'name'), array_map('server_alert_overrides', array_map('strval', array_keys($servers))))),
         'require_https'     => (bool) ($c['require_https'] ?? true),
         'idle_minutes'      => (int) ($c['idle_minutes'] ?? 30),
         'max_hours'         => (int) ($c['max_hours'] ?? 8),
@@ -137,6 +157,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
             'cache_temp_crit'    => $alertsCfg['cache_temp_crit'],
             'array_warn'         => $alertsCfg['array_warn'],
             'array_crit'         => $alertsCfg['array_crit'],
+            'parity_max_age_days' => $alertsCfg['parity_max_age_days'],
+            'disk_temp_rise'     => $alertsCfg['disk_temp_rise'],
             'cooldown_minutes'   => $alertsCfg['cooldown_minutes'],
             'quiet_hours'        => $alertsCfg['quiet_hours'],
             'in_quiet_hours'     => in_quiet_hours((string) ($alertsCfg['quiet_hours'] ?? '')),
@@ -209,6 +231,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             'model'       => $ai['model'],
         ],
         'webhooks'   => count(is_array($cfg['webhooks'] ?? null) ? $cfg['webhooks'] : []),
+        'server_thresholds' => (object) array_filter(array_combine(array_keys($servers), array_map('server_alert_overrides', array_map('strval', array_keys($servers))))),
         'thresholds' => [
             'cpu_temp_warn'   => $cfg['cpu_temp_warn'],
             'cpu_temp_crit'   => $cfg['cpu_temp_crit'],

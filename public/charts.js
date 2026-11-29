@@ -9,13 +9,22 @@ function startCharts(host, rangeHost, fetchMetrics) {
   let liveBusy = false;
   let rangeSeq = 0;
   let limits = {};
+  let overrides = {};
   let hidden = new Set();
   try { hidden = new Set(JSON.parse(localStorage.getItem('unraid-hidden-series') || '[]')); } catch { /* ignore */ }
   // Threshold lines for the temperature graphs; equal values share one line.
   const limitLines = spec => () => {
     const byValue = new Map();
-    for (const [key, label, level] of spec) {
-      const v = Number(limits[key]);
+    // Shared limits first, then any a visible server overrides, labelled with its name.
+    const entries = spec.map(([key, label, level]) => [Number(limits[key]), label, level]);
+    for (const [server, name] of names) {
+      if (hidden.has(server)) continue;
+      for (const [key, label, level] of spec) {
+        const own = Number(overrides[server]?.[key]);
+        if (own && own !== Number(limits[key])) entries.push([own, `${name} ${label}`, level]);
+      }
+    }
+    for (const [v, label, level] of entries) {
       if (!v) continue;
       const line = byValue.get(v) || { v, labels: [], level };
       line.labels.push(label);
@@ -51,7 +60,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
     return [1, 2, 4, 5, 10].map(m => m * p).find(m => m >= target) || target;
   };
   // 90s gap for 5m/15m connects 1-minute scheduled-task history smoothly; 15m gap for 24h connects 5m buckets.
-  const gapMs = () => windowSec <= 900 ? 90000 : windowSec <= 3600 ? 150000 : 15 * 60 * 1000;
+  const gapMs = () => windowSec > 86400 ? 150 * 60 * 1000 : windowSec <= 900 ? 90000 : windowSec <= 3600 ? 150000 : 15 * 60 * 1000;
   const windowMs = () => windowSec * 1000;
 
   function chart(title, value, format, fixedMax, minCeiling, thresholdLines) {
@@ -109,6 +118,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
       const half = mins / 2;
       const fmtMin = m => {
         if (m === 0) return 'now';
+        if (m >= 2880) return `-${Math.round(m / 1440)}d`;
         if (m >= 120) {
           const hrs = m / 60;
           return `-${Number.isInteger(hrs) ? hrs : hrs.toFixed(1)}h`;
@@ -284,9 +294,10 @@ function startCharts(host, rangeHost, fetchMetrics) {
   setInterval(() => pollLive(false), EVERY);
 
   return {
-    setThresholds(t) {
-      if (JSON.stringify(t) === JSON.stringify(limits)) return;
+    setThresholds(t, byServer = {}) {
+      if (JSON.stringify([t, byServer]) === JSON.stringify([limits, overrides])) return;
       limits = { ...t };
+      overrides = { ...byServer };
       redraw();
     },
     exportCsv() {
@@ -303,7 +314,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
           rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp)].join(','));
         }
       }
-      return { csv: rows.join('\n') + '\n', label: windowSec >= 3600 ? `${Math.round(windowSec / 3600)}h` : `${Math.round(windowSec / 60)}m`, count: rows.length - 1 };
+      return { csv: rows.join('\n') + '\n', label: windowSec > 86400 ? `${Math.round(windowSec / 86400)}d` : windowSec >= 3600 ? `${Math.round(windowSec / 3600)}h` : `${Math.round(windowSec / 60)}m`, count: rows.length - 1 };
     },
   };
 }

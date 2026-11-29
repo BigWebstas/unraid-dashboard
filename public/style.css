@@ -109,6 +109,8 @@ dialog.logs-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
   .search-wrap { flex: 1 1 100%; max-width: none; order: 10; }
   #updated { margin-left: 0; font-size: 12px; }
   .fleet-strip { grid-template-columns: repeat(2, 1fr); }
+  th, td { padding-left: 3px; padding-right: 3px; }
+  .usage meter { width: 44px; }
 }
 .login { display: grid; place-items: center; min-height: 80vh; }
 .login form { display: grid; gap: 12px; width: min(100%, 320px); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
@@ -184,6 +186,13 @@ button.fleet-tile:hover { border-color: var(--muted); }
 .fleet-tile.bad .fleet-val { color: var(--bad); }
 .fleet-tile.warn .fleet-val { color: var(--warn); }
 button.alert-link { background: none; border: 0; padding: 0; text-align: left; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+.pins { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); margin-bottom: 16px; }
+.pin { display: flex; flex-direction: column; gap: 4px; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.pin-name { display: flex; align-items: baseline; gap: 4px; font-size: 14px; }
+.pin-name .muted { margin-left: auto; font-size: 12px; }
+.pin .actions { justify-content: flex-start; }
+.flag.ok { color: var(--ok); }
+body.stale #pins { opacity: 0.55; filter: grayscale(0.7); }
 .alert-more { margin-top: 6px; }
 .smart-notes { list-style: none; padding: 0; margin: 8px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 .smart-notes li { padding: 4px 0; }

@@ -1,5 +1,5 @@
 'use strict';
-import { el } from './dom.js?v=1.4.0';
+import { el } from './dom.js?v=1.5.0';
 
 export function stored(key, fallback) {
   try {
@@ -75,8 +75,8 @@ export function wirePopup(trigger, panel) {
 }
 
 // "⋯" button holding the less common actions of a table row.
-export function rowMenu(label, items, onClose) {
-  const trigger = el('button', 'small menu-trigger', '⋯');
+export function rowMenu(label, items, onClose, text = '⋯') {
+  const trigger = el('button', 'small menu-trigger', text);
   trigger.type = 'button';
   trigger.setAttribute('aria-label', label);
   trigger.title = label;

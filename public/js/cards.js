@@ -1,10 +1,10 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, untilClock, durationText, speedText, safeHttpUrl, meter, usage, flag, tempText, isSsd, diskLimits, section, table, noteDomId } from './dom.js?v=1.4.0';
-import { rowMenu } from './ui.js?v=1.4.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, flag, tempText, isSsd, diskLimits, section, table, noteDomId } from './dom.js?v=1.5.0';
+import { rowMenu } from './ui.js?v=1.5.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
-const fill = (ctx, pct) => usage(pct, ctx.getThresholds().array_warn ?? 85, ctx.getThresholds().array_crit ?? 95);
+const fill = (ctx, s, pct) => usage(pct, ctx.getThresholds(s.key).array_warn ?? 85, ctx.getThresholds(s.key).array_crit ?? 95);
 
 function parityControls(s, a, ctx) {
   const p = a.parityCheckStatus || {};
@@ -32,7 +32,7 @@ function arrayCard(s, a, parityHistory, ctx) {
   const cap = a.capacity.kilobytes;
   const pct = 100 * Number(cap.used) / Number(cap.total) || 0;
   if (Number(cap.total)) {
-    const m = meter('Array', pct, `${bytes(cap.free)} free of ${bytes(cap.total)}`, ctx.getThresholds().array_warn ?? 85, ctx.getThresholds().array_crit ?? 95);
+    const m = meter('Array', pct, `${bytes(cap.free)} free of ${bytes(cap.total)}`, ctx.getThresholds(s.key).array_warn ?? 85, ctx.getThresholds(s.key).array_crit ?? 95);
     m.dataset.anchor = 'array';
     out.push(m);
   }
@@ -46,7 +46,7 @@ function arrayCard(s, a, parityHistory, ctx) {
   const pCtrl = parityControls(s, a, ctx);
   if (pCtrl) out.push(pCtrl);
 
-  const thresholds = ctx.getThresholds();
+  const thresholds = ctx.getThresholds(s.key);
   const disks = [
     ...a.parities.map(d => ({ ...d, _ssd: isSsd(d, false) })),
     ...a.disks.map(d => ({ ...d, _ssd: isSsd(d, false) })),
@@ -55,17 +55,27 @@ function arrayCard(s, a, parityHistory, ctx) {
   const tWarn = d => diskLimits(thresholds, d._ssd)[0];
   const tCrit = d => diskLimits(thresholds, d._ssd)[1];
   const isBad = d => d.numErrors > 0 || !['DISK_OK', 'DISK_NP', null].includes(d.status) || (d.temp && d.temp >= tCrit(d));
-  const isWarn = d => !isBad(d) && d.temp && d.temp >= tWarn(d);
+  const trend = d => s.history?.disks?.[d.name] || {};
+  const unusual = d => thresholds.disk_temp_rise !== 0 && trend(d).rise >= (thresholds.disk_temp_rise ?? 8);
+  const isWarn = d => !isBad(d) && ((d.temp && d.temp >= tWarn(d)) || trend(d).newErrors > 0 || unusual(d));
   const bad = disks.filter(isBad).length;
   const hottest = Math.max(0, ...disks.map(d => d.temp || 0));
   const only = ctx.problemsOnly();
   const shownDisks = only ? disks.filter(d => isBad(d) || isWarn(d)) : disks;
   if (shownDisks.length) {
     out.push(sec(ctx, s, 'disks', 'Disks', bad ? `${bad} with problems` : `${disks.length}${hottest ? ` · max ${hottest}°C` : ''}`, bad > 0,
-      table(['Disk', 'Temp', 'Errors', 'Used'], shownDisks.map(d => ({
-        key: d.name, bad: isBad(d), warn: isWarn(d),
-        cells: [d.name, d.temp ? tempText(d.temp, tWarn(d), tCrit(d)) : 'spun down', String(d.numErrors ?? 0), Number(d.fsSize) ? fill(ctx, 100 * d.fsUsed / d.fsSize) : '–'],
-      })))));
+      table(['Disk', 'Temp', '14 days', 'Errors', 'Used'], shownDisks.map(d => {
+        const t = trend(d);
+        const [lo, hi] = (t.range || []).map(Math.round);
+        const range = !t.range ? '–' : lo === hi ? `${lo}°` : `${lo}–${hi}°`;
+        return {
+          key: d.name, bad: isBad(d), warn: isWarn(d),
+          cells: [d.name, d.temp ? tempText(d.temp, tWarn(d), tCrit(d)) : 'spun down',
+            el('span', unusual(d) ? 'num warn' : 'num muted', el('span', 'temp', range), unusual(d) ? ' ' : null, unusual(d) ? el('span', 'temp', `▲ +${Math.round(t.rise)}°`) : null),
+            t.newErrors > 0 ? `${d.numErrors ?? 0} (+${t.newErrors} today)` : String(d.numErrors ?? 0),
+            Number(d.fsSize) ? fill(ctx, s, 100 * d.fsUsed / d.fsSize) : '–'],
+        };
+      }))));
   }
 
   const history = Array.isArray(parityHistory) ? parityHistory : [];
@@ -95,7 +105,7 @@ function smartCard(s, disks, notes, ctx) {
   const okCount = disks.filter(d => String(d.smartStatus || '').toUpperCase() === 'OK').length;
   const related = notes.filter(smartNote);
   const urgent = related.filter(n => n.importance !== 'INFO');
-  const t = ctx.getThresholds();
+  const t = ctx.getThresholds(s.key);
   // Cached SMART results may predate the type field, so the name is the fallback.
   const temp = d => d.temperature
     ? tempText(d.temperature, ...diskLimits(t, isSsd(d, /nvme|ssd/i.test(`${d.device || ''} ${d.name || ''}`))))
@@ -459,6 +469,10 @@ function dockerCard(s, dockerData, ctx) {
       const logBtn = el('button', 'small', 'logs');
       logBtn.type = 'button';
       logBtn.addEventListener('click', () => ctx.openLogs(s, c));
+      const pinId = `${s.key}/${cname}`;
+      const pinBtn = el('button', 'small', ctx.pins.has(pinId) ? 'unpin' : 'pin');
+      pinBtn.type = 'button';
+      pinBtn.addEventListener('click', () => ctx.togglePin(pinId));
       // One primary action stays visible; the rest go in the row menu.
       const verbs = isDead(c) ? ['remove_dead'] : [
         ...(c.isUpdateAvailable ? ['update'] : []),
@@ -471,7 +485,7 @@ function dockerCard(s, dockerData, ctx) {
         bad: unhealthy(c),
         cells: [nameCell, c.status,
           el('span', 'actions', c.protected ? el('span', 'muted', 'protected') : null, logBtn, primary,
-            rowMenu(`More actions for ${cname}`, [infoBtn, ...rest], ctx.flushRender))],
+            rowMenu(`More actions for ${cname}`, [infoBtn, pinBtn, ...rest], ctx.flushRender))],
       };
     })));
     if (!shown.length) tableHost.replaceChildren(el('p', 'muted', 'No matching containers.'));
@@ -488,6 +502,89 @@ function dockerCard(s, dockerData, ctx) {
   return sec(ctx, s, 'docker', 'Docker', badgeParts.join(' · '), problems || conflictItems.length, el('div', '', toolbar, conflictNode, tableHost));
 }
 
+const day = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const span = sec => sec >= 86400 ? `${(sec / 86400).toFixed(1)} days` : durationText(Math.max(sec, 60));
+
+function availabilityCard(s, a, ctx) {
+  const open = a.events.find(e => e.type === 'outage' && e.to === null);
+  const bad = Boolean(open || a.rebootedAt);
+  if (ctx.problemsOnly() && !bad) return null;
+  const badge = open ? `offline since ${day(open.at)}` : a.rebootedAt ? `restarted ${day(a.rebootedAt)}`
+    : a.uptimePct === null ? 'collecting data' : `${a.uptimePct}% over 30 days`;
+  const rows = a.events.map(e => ({
+    key: `${e.type}-${e.at}`, bad: e.type === 'outage' && e.to === null,
+    cells: [e.type === 'reboot' ? 'Restart' : 'Offline', day(e.at),
+      e.type === 'reboot' ? '–' : e.to === null ? 'ongoing' : `${e.unverified ? 'at least ' : ''}${span(e.to - e.at)}`],
+  }));
+  const body = el('div', '',
+    rows.length ? table(['Event', 'When', 'Duration'], rows) : el('p', 'muted', 'No outages or restarts recorded.'),
+    el('p', 'muted flash-line', `Watching since ${day(a.since)}. Time with nothing polling is not counted.`));
+  return sec(ctx, s, 'availability', 'Availability', badge, bad, body);
+}
+
+function capacityCard(s, volumes, ctx) {
+  if (!volumes.length) return null;
+  const soon = v => v.daysLeft !== null && v.daysLeft <= 30;
+  const shown = ctx.problemsOnly() ? volumes.filter(soon) : volumes;
+  if (!shown.length) return null;
+  const full = v => v.daysLeft === null ? null : v.daysLeft < 60 ? `${v.daysLeft} days` : v.daysLeft < 730 ? `${Math.round(v.daysLeft / 30)} months` : `${(v.daysLeft / 365).toFixed(1)} years`;
+  const first = [...volumes].filter(v => v.daysLeft !== null).sort((a, b) => a.daysLeft - b.daysLeft)[0];
+  const ready = volumes.some(v => v.perDay !== null);
+  const badge = first ? `${first.name} full in about ${full(first)}` : ready ? 'not filling up' : 'collecting data (needs 7 days)';
+  return sec(ctx, s, 'capacity', 'Capacity trend', badge, volumes.some(soon),
+    table(['Volume', 'Used', 'Per 30 days', 'Full in'], shown.map(v => {
+      const growth = v.perDay === null ? '–' : `${v.perDay < 0 ? '−' : '+'}${bytes(Math.abs(v.perDay) * 30)}`;
+      return {
+        key: `${v.kind}:${v.name}`, warn: soon(v),
+        cells: [v.kind === 'share' ? `${v.name} (share)` : v.name, bytes(v.used), growth,
+          // Shares draw on shared free space, so they have no fill date of their own.
+          v.kind === 'share' ? '–' : full(v) ?? (v.perDay === null ? `${v.readings} reading${v.readings === 1 ? '' : 's'}` : 'not filling')],
+      };
+    })));
+}
+
+export function containerName(c) {
+  return c.names[0].replace(/^\//, '');
+}
+
+export function pinnedStrip(servers, pins, ctx) {
+  return [...pins].map(id => {
+    const [key, ...rest] = id.split('/');
+    const name = rest.join('/');
+    const s = servers.find(x => x.key === key);
+    if (!s) return null;
+    const c = s.sections?.docker?.containers?.find(x => containerName(x) === name);
+    const running = c?.state === 'RUNNING';
+    const healthy = running && !/unhealthy/i.test(c.status);
+    const unpin = el('button', 'small', 'unpin');
+    unpin.type = 'button';
+    unpin.setAttribute('aria-label', `Unpin ${name} on ${s.name}`);
+    unpin.addEventListener('click', () => ctx.togglePin(id));
+    const buttons = el('span', 'actions');
+    if (c) {
+      const url = safeHttpUrl(c.webUiUrl);
+      if (url) {
+        const a = el('a', 'small-link', 'open');
+        a.href = url; a.target = '_blank'; a.rel = 'noreferrer';
+        buttons.append(a);
+      }
+      const verb = /^dead\b/i.test((c.status || '').trim()) ? null : running ? 'restart' : c.state === 'EXITED' ? 'start' : null;
+      if (verb && !c.protected) buttons.append(actionButton(s, c, verb, verb, ctx));
+      const logs = el('button', 'small', 'logs');
+      logs.type = 'button';
+      logs.addEventListener('click', () => ctx.openLogs(s, c));
+      buttons.append(logs);
+    }
+    buttons.append(unpin);
+    const tile = el('div', 'pin',
+      el('div', 'pin-name', healthy ? el('span', 'flag ok', '●') : flag('bad'), el('strong', '', name), el('span', 'muted', s.name)),
+      el('span', 'muted', c ? c.status : 'not available'), buttons);
+    tile.dataset.server = key;
+    tile.dataset.row = `pin:${id}`;
+    return tile;
+  }).filter(Boolean);
+}
+
 export function serverCard(s, ctx) {
   const d = s.sections;
   const link = el('a', '', s.name);
@@ -496,19 +593,24 @@ export function serverCard(s, ctx) {
   const inMaint = maintUntil > Date.now() / 1000;
 
   const maintBtn = (() => {
-    const b = el('button', `small server-head-btn ${inMaint ? 'warn' : ''}`, inMaint ? `maint til ${untilClock(maintUntil)}` : 'maint');
-    b.type = 'button';
-    b.dataset.fk = 'maint';
-    b.title = inMaint ? 'Click to end maintenance mode' : 'Silence alerts & webhooks for this server';
-    b.addEventListener('click', () => {
-      if (inMaint) {
-        ctx.ask(`End maintenance mode on ${s.name}?`, () => ctx.act(s, { action: 'server_maintenance', minutes: 0 }, 'End maintenance'), { verb: 'End maintenance' });
-      } else {
-        ctx.ask(`Enable 2-hour maintenance mode on ${s.name}? Alerts and webhooks for ${s.name} will be silenced.`,
-          () => ctx.act(s, { action: 'server_maintenance', minutes: 120 }, 'Maintenance mode (2h)'), { verb: 'Silence for 2 hours' });
-      }
+    if (inMaint) {
+      const b = el('button', 'small server-head-btn warn', `maint ${maintText(maintUntil)}`);
+      b.type = 'button';
+      b.dataset.fk = 'maint';
+      b.title = 'Click to end maintenance mode';
+      b.addEventListener('click', () => ctx.ask(`End maintenance mode on ${s.name}?`,
+        () => ctx.act(s, { action: 'server_maintenance', minutes: 0 }, 'End maintenance'), { verb: 'End maintenance' }));
+      return b;
+    }
+    const choices = [['30 minutes', 30], ['2 hours', 120], ['8 hours', 480], ['Until turned off', -1]].map(([label, minutes]) => {
+      const b = el('button', 'small', label);
+      b.type = 'button';
+      const length = minutes === -1 ? 'until you turn it off' : `for ${label}`;
+      b.addEventListener('click', () => ctx.ask(`Silence alerts and webhooks for ${s.name} ${length}?`,
+        () => ctx.act(s, { action: 'server_maintenance', minutes }, `Maintenance mode (${label.toLowerCase()})`), { verb: 'Silence alerts' }));
+      return b;
     });
-    return b;
+    return rowMenu(`Maintenance mode for ${s.name}`, choices, ctx.flushRender, 'maint');
   })();
 
   const syslogBtn = s.reachable ? (() => {
@@ -531,7 +633,7 @@ export function serverCard(s, ctx) {
   const only = ctx.problemsOnly();
   if (d.metrics?.cpu) {
     const pct = d.metrics.cpu.percentTotal;
-    const limits = ctx.getThresholds();
+    const limits = ctx.getThresholds(s.key);
     const detail = s.cpu_temp === undefined ? undefined
       : el('span', '', `${Math.round(pct)}% · `, tempText(s.cpu_temp, limits.cpu_temp_warn ?? 80, limits.cpu_temp_crit ?? 90));
     add(meter('CPU', pct, detail));
@@ -544,16 +646,20 @@ export function serverCard(s, ctx) {
   if (d.vms?.domains?.length) add(vmCard(s, d.vms.domains, ctx));
   if (d.shares) {
     const pct = x => Number(x.used) ? 100 * Number(x.used) / (Number(x.used) + Number(x.free)) : null;
-    const shares = only ? d.shares.filter(x => pct(x) >= (ctx.getThresholds().array_warn ?? 85)) : d.shares;
+    const shares = only ? d.shares.filter(x => pct(x) >= (ctx.getThresholds(s.key).array_warn ?? 85)) : d.shares;
     if (shares.length || !only) {
       add(sec(ctx, s, 'shares', 'Shares', String(d.shares.length), false,
-        table(['Share', 'Used', 'Free', 'Fill'], shares.map(x => ({ key: x.name, cells: [x.name, Number(x.used) ? bytes(x.used) : '–', bytes(x.free), pct(x) === null ? '–' : fill(ctx, pct(x))] })))));
+        table(['Share', 'Used', 'Free', 'Fill'], shares.map(x => ({ key: x.name, cells: [x.name, Number(x.used) ? bytes(x.used) : '–', bytes(x.free), pct(x) === null ? '–' : fill(ctx, s, pct(x))] })))));
     }
   }
   if (d.flash && !only) add(el('p', 'muted flash-line', `Boot flash: ${[d.flash.vendor, d.flash.product].filter(Boolean).join(' ') || d.flash.id}`));
   if (d.plugins?.length && !only) {
     add(sec(ctx, s, 'plugins', 'Plugins', String(d.plugins.length), false,
       table(['Plugin', 'Version'], d.plugins.map(p => ({ key: p.name, cells: [p.name, p.version || '–'] })))));
+  }
+  if (s.history) {
+    add(capacityCard(s, s.history.capacity || [], ctx));
+    add(availabilityCard(s, s.history.availability, ctx));
   }
   if (d.notifications) add(notificationCard(s, d.notifications, ctx));
   if (only && s.reachable && !card.querySelector('details')) add(el('p', 'muted', 'No problem disks, containers, VMs, shares or notifications.'));

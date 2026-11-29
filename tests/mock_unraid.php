@@ -104,7 +104,7 @@ if (str_starts_with($q, 'mutation')) {
 }
 $disk = fn($n, $t, $e = 0, $spins = true) => ['name' => $n, 'status' => 'DISK_OK', 'temp' => $t, 'numErrors' => $e, 'fsSize' => 8000000000, 'fsUsed' => 6100000000, 'rotational' => $spins];
 $data = match (true) {
-    str_contains($q, 'info {') => ['info' => ['os' => ['uptime' => gmdate('c', time() - 400000)], 'versions' => ['core' => ['unraid' => '7.3.4']]]],
+    str_contains($q, 'info {') => ['info' => ['os' => ['uptime' => '2026-01-01T00:00:00Z'], 'versions' => ['core' => ['unraid' => '7.3.4']]]],
     str_contains($q, 'metrics') => ['metrics' => [
         'cpu'         => ['percentTotal' => 23.4],
         'memory'      => ['percentTotal' => 61.2, 'total' => 1, 'available' => 1],
@@ -119,7 +119,7 @@ $data = match (true) {
         'parities' => [$disk('parity', null)], 'disks' => [$disk('disk1', 34), $disk('disk2', 41, 3)], 'caches' => [$disk('cache', 58, 0, false), $disk('nvme_ok', 50, 0, false), $disk('hdd_pool', 47)],
         'parityCheckStatus' => ['status' => 'COMPLETED', 'date' => '2026-11-01T08:00:00Z', 'errors' => 0, 'progress' => 100, 'running' => false, 'paused' => false, 'speed' => '0', 'correcting' => false]]],
     str_contains($q, 'parityHistory') => ['parityHistory' => [
-        ['date' => '2026-11-09T06:12:54.000Z', 'duration' => 35441, 'speed' => '112885838', 'status' => 'COMPLETED', 'errors' => 0],
+        ['date' => gmdate('Y-m-d\TH:i:s.000\Z', time() - 10 * 86400), 'duration' => 35441, 'speed' => '112885838', 'status' => 'COMPLETED', 'errors' => 0],
     ]],
     str_contains($q, 'upsDevices') => ['upsDevices' => [
         ['id' => 'ups1', 'name' => 'APC', 'model' => 'Smart-UPS', 'status' => 'ONBATT',

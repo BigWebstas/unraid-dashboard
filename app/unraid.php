@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/history.php';
 
 // Each section is its own query so a missing permission or schema difference only blanks that card.
 const SECTIONS = [
@@ -239,7 +240,8 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
 {
     $fineSec = max(300, (int) (config()['history']['retention_minutes'] ?? 60) * 60);
     $coarseSec = 24 * 3600;
-    $windowSec = max(60, min($coarseSec, $windowSec));
+    $windowSec = max(60, min(30 * 86400, $windowSec));
+    $closed = null;
     $nowMs = (int) round(microtime(true) * 1000);
 
     // Fast path: serve straight from metrics-history.php when cached-only or freshly polled (< 3.5s).
@@ -254,7 +256,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
     if ($live === null && !empty($existing['names'])) {
         $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? []];
     } else {
-        $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec): array {
+        $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec, &$closed): array {
             $h['names'] = array_values(array_map(fn($k, $s) => [$k, $s['name']], array_keys($servers), $servers));
             $prevNet = $h['prev_net'] ?? [];
             $samples = $h['samples'] ?? [];
@@ -323,6 +325,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         }
                         unset($b);
                     } else {
+                        $closed = $cIdx >= 0 ? $coarse[$cIdx] : null;
                         $coarse[] = ['b' => $bucketMs, 't' => $nowMs, 'n' => 1, 'v' => $v];
                     }
                 }
@@ -344,7 +347,19 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
         });
     }
 
-    if ($windowSec > $fineSec && $sinceMs === 0) {
+    if ($closed !== null) {
+        record_hourly_metrics($closed, $nowMs);
+    }
+
+    if ($windowSec > $coarseSec && $sinceMs === 0) {
+        // Hourly history, topped up with the 5-minute buckets not yet folded into it.
+        $minT = $nowMs - $windowSec * 1000;
+        $hours = read_data_file('metrics-hourly.php', ['hours' => []])['hours'] ?? [];
+        $hours = array_values(array_filter($hours, fn($x) => (int) $x['t'] >= $minT));
+        $lastHourT = $hours ? (int) $hours[count($hours) - 1]['t'] : 0;
+        $tail = array_filter($history['coarse'], fn($x) => (int) $x['t'] >= $minT && (int) $x['t'] > $lastHourT);
+        $filtered = array_map(fn($x) => ['t' => $x['t'], 'v' => $x['v']], array_merge($hours, array_values($tail)));
+    } elseif ($windowSec > $fineSec && $sinceMs === 0) {
         $minT = $nowMs - $windowSec * 1000;
         $earliestFine = $history['samples'] ? (int) $history['samples'][0]['t'] : $nowMs;
         $older = array_values(array_filter(
@@ -528,7 +543,7 @@ function status_all(array $servers, bool $refreshSlow = false): array
         }
     }
     unset($s);
-    return attach_cpu_temps(track_smart(array_values($out)));
+    return record_history(attach_cpu_temps(track_smart(array_values($out))));
 }
 
 /**

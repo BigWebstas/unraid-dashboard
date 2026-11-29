@@ -40,6 +40,11 @@ export function untilClock(unixSec) {
   return new Date(unixSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+// Maintenance set far in the future means "until turned off".
+export function maintText(until) {
+  return until - Date.now() / 1000 > 365 * 86400 ? 'until turned off' : `til ${untilClock(until)}`;
+}
+
 export function durationText(sec) {
   const s = Number(sec);
   if (!Number.isFinite(s) || s <= 0) return '–';

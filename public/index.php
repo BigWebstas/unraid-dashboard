@@ -51,7 +51,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.4.0">
+<link rel="stylesheet" href="style.css?v=1.5.0">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
@@ -93,6 +93,8 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
         <button type="button" data-window="900" aria-pressed="false">15m</button>
         <button type="button" data-window="3600" aria-pressed="false">1h</button>
         <button type="button" data-window="86400" aria-pressed="false">24h</button>
+        <button type="button" data-window="604800" aria-pressed="false">7d</button>
+        <button type="button" data-window="2592000" aria-pressed="false">30d</button>
       </div>
       <button type="button" id="metrics-export" class="small">Export CSV</button>
       <button type="button" id="graphs-toggle" class="small" aria-expanded="true" aria-controls="charts">Hide graphs</button>
@@ -100,6 +102,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="charts"></div>
 </section>
+<section id="pins" class="pins" aria-label="Pinned containers" hidden></section>
 <div class="bar">
   <h2 class="section-title">Servers</h2>
   <button type="button" id="problems-toggle" class="small" aria-pressed="false">Problems only</button>
@@ -205,8 +208,8 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.4.0"></script>
-<script type="module" src="app.js?v=1.4.0"></script>
+<script src="charts.js?v=1.5.0"></script>
+<script type="module" src="app.js?v=1.5.0"></script>
 <?php else: ?>
 <main class="login">
   <form method="post">

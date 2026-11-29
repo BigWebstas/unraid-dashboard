@@ -1,5 +1,5 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.4.0';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.5.0';
 
 export function initModals(ctx) {
   // Confirm dialog
@@ -481,6 +481,9 @@ export function initModals(ctx) {
         { cells: ['Session timeouts', `${h.idle_minutes}m idle · ${h.max_hours}h max`] },
         { cells: ['CPU / Memory thresholds', `CPU ${a.cpu_warn}% / ${a.cpu_crit}% · RAM ${a.mem_warn}% / ${a.mem_crit}%`] },
         { cells: ['CPU temp thresholds', `${a.cpu_temp_warn}°C / ${a.cpu_temp_crit}°C`] },
+        { cells: ['Parity age / Unusual disk heat', `${a.parity_max_age_days || 'off'}${a.parity_max_age_days ? ' days' : ''} · ${a.disk_temp_rise ? `+${a.disk_temp_rise}°C` : 'off'}`] },
+        { cells: ['Per-server overrides', Object.entries(h.overrides || {}).map(([n, o]) => `${n}: ${Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ')}`).join(' · ') || 'none'] },
+        { cells: ['Status summary feed', h.summary_enabled ? 'enabled' : 'disabled'] },
         { cells: ['HDD / SSD temp thresholds', `HDD ${a.disk_temp_warn}°C / ${a.disk_temp_crit}°C · SSD ${a.cache_temp_warn}°C / ${a.cache_temp_crit}°C`] },
         { cells: ['Array / Webhook cooldown', `Array ${a.array_warn}% / ${a.array_crit}% · Cooldown ${a.cooldown_minutes}m`] },
         { cells: ['Webhooks / Quiet hours', `${a.webhooks_count} configured · quiet ${a.quiet_hours || 'off'}${a.in_quiet_hours ? ' (active now)' : ''} · AI filter ${a.ai_filter_webhooks ? 'on' : 'off'}`] },

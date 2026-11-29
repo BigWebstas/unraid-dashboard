@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, untilClock, noteDomId } from './dom.js?v=1.4.0';
-import { stored, store } from './ui.js?v=1.4.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, maintText, untilClock, noteDomId } from './dom.js?v=1.5.0';
+import { stored, store } from './ui.js?v=1.5.0';
 
 const NOTIFY_KEY = 'unraid-desktop-alerts';
 let showSnoozed = false;
@@ -52,7 +52,7 @@ export function pushDesktopNotifications(alerts) {
   knownAlerts = currentIds;
 }
 
-export function renderFleetSummary(fleetBox, servers, alerts, thresholds, jump) {
+export function renderFleetSummary(fleetBox, servers, alerts, limitsFor, jump) {
   if (!servers || !servers.length) {
     fleetBox.hidden = true;
     return;
@@ -98,7 +98,7 @@ export function renderFleetSummary(fleetBox, servers, alerts, thresholds, jump) 
   }
   const activeAlerts = (alerts || []).filter(a => !a.snoozed_until);
   const critAlerts = activeAlerts.filter(a => a.severity === 'crit').length;
-  const [hotWarn, hotCrit] = diskLimits(thresholds, hotIsSsd);
+  const [hotWarn, hotCrit] = diskLimits(limitsFor(hotKey), hotIsSsd);
 
   const tile = (label, value, sub, cls, go) => {
     const t = el(go ? 'button' : 'div', `fleet-tile ${cls || ''}`,
@@ -300,7 +300,7 @@ export function renderAlerts(alertsBox, alerts, servers, ctx) {
   }
   const list = shown.length ? el('ul', 'alert-list', ...shown.map(a => {
     const snoozed = Boolean(a.snoozed_until);
-    const pillText = a.in_maintenance ? `maint til ${untilClock(a.snoozed_until)}` : snoozed ? `snoozed til ${untilClock(a.snoozed_until)}` : a.severity;
+    const pillText = a.in_maintenance ? `maint ${maintText(a.snoozed_until)}` : snoozed ? `snoozed til ${untilClock(a.snoozed_until)}` : a.severity;
     const pill = el('span', `pill ${snoozed ? 'snoozed' : a.severity}`, pillText);
     const btns = el('span', 'actions');
     if (a.kind === 'unraid_alert' || a.kind === 'unraid_warning') {
