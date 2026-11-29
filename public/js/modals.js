@@ -1,5 +1,5 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request } from './dom.js?v=1.7.0';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request, debounce, skeletonLines } from './dom.js?v=1.9.0';
 
 export function initModals(ctx) {
   // Confirm dialog
@@ -189,18 +189,21 @@ export function initModals(ctx) {
   document.getElementById('logs-close').addEventListener('click', () => logsDialog.close());
   logsDialog.addEventListener('close', () => { stopLogTimer(); logCtx = null; });
   logsDialog.addEventListener('click', e => { if (e.target === logsDialog) logsDialog.close(); });
-  logsFilter.addEventListener('input', () => renderLogs(false));
+  logsFilter.addEventListener('input', debounce(() => renderLogs(false), 80));
   logsTs.addEventListener('change', () => renderLogs(false));
   logsTail.addEventListener('change', () => { if (logCtx) { logCtx.cursor = null; fetchLogs(false, true); } });
   logsRefresh.addEventListener('click', () => { if (logCtx) { logCtx.cursor = null; fetchLogs(false, true); } });
   logsFollow.addEventListener('click', () => { if (!logCtx) return; logCtx.follow = !logCtx.follow; syncLogFollow(); if (logCtx.follow) fetchLogs(logCtx.kind === 'docker', true); });
+  let copyTimer = 0;
   logsCopy.addEventListener('click', async () => {
     const { text } = visibleLogText();
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      logsCopy.textContent = 'Copied';
-      setTimeout(() => { logsCopy.textContent = 'Copy'; }, 1200);
+      clearTimeout(copyTimer);
+      logsCopy.textContent = '✓ Copied';
+      logsCopy.classList.add('copied');
+      copyTimer = setTimeout(() => { logsCopy.textContent = 'Copy'; logsCopy.classList.remove('copied'); }, 1400);
     } catch { ctx.say('Could not copy to clipboard.', true); }
   });
 
@@ -209,10 +212,11 @@ export function initModals(ctx) {
     if (!logCtx || !aiInfo.enabled) return;
     const cur = logCtx;
     logsDiagnose.disabled = true;
+    logsDiagnose.setAttribute('aria-busy', 'true');
     logsDiagnose.textContent = 'Diagnosing…';
     logsAi.hidden = false;
     logsAi.className = 'logs-ai';
-    logsAi.replaceChildren(el('span', 'muted', `Analyzing recent logs with ${aiInfo.provider}…`));
+    logsAi.replaceChildren(el('span', 'muted', `Analyzing recent logs with ${aiInfo.provider}…`), skeletonLines(2));
     try {
       const payload = cur.kind === 'docker'
         ? { action: 'ai_diagnose_logs', server: cur.serverKey, id: cur.id, tail: Number(logsTail.value) || 200 }
@@ -241,6 +245,7 @@ export function initModals(ctx) {
     } finally {
       if (logCtx === cur) {
         logsDiagnose.disabled = false;
+        logsDiagnose.removeAttribute('aria-busy');
         logsDiagnose.textContent = 'Diagnose with AI';
       }
     }
@@ -258,7 +263,7 @@ export function initModals(ctx) {
     cdTitle.textContent = `${s.name} · ${cname}`;
     cdMeta.textContent = 'Loading container details…';
     cdActions.replaceChildren();
-    cdBody.textContent = 'Loading…';
+    cdBody.replaceChildren(skeletonLines(5));
     cdDialog.showModal();
     try {
       const data = await request(`api.php?view=container&server=${encodeURIComponent(s.key)}&id=${encodeURIComponent(c.id)}`);
@@ -351,7 +356,7 @@ export function initModals(ctx) {
   document.getElementById('audit-close').addEventListener('click', () => auditDialog.close());
   auditDialog.addEventListener('click', e => { if (e.target === auditDialog) auditDialog.close(); });
   document.getElementById('audit-refresh').addEventListener('click', loadAudit);
-  auditFilter.addEventListener('input', renderAudit);
+  auditFilter.addEventListener('input', debounce(renderAudit, 80));
   document.getElementById('audit-export').addEventListener('click', () => {
     const q = auditFilter.value.trim().toLowerCase();
     const rows = q ? auditEntries.filter(e => `${e.time} ${e.ip} ${e.event}`.toLowerCase().includes(q)) : auditEntries;
@@ -391,8 +396,9 @@ export function initModals(ctx) {
   async function runFleetBrief() {
     const aiInfo = ctx.getAiInfo();
     aiBriefBtn.disabled = true;
+    aiBriefBtn.setAttribute('aria-busy', 'true');
     aiBriefBtn.textContent = 'Generating…';
-    aiBriefBody.replaceChildren(el('span', 'muted', `Analyzing fleet snapshot with ${aiInfo.provider}…`));
+    aiBriefBody.replaceChildren(el('span', 'muted', `Analyzing fleet snapshot with ${aiInfo.provider}…`), skeletonLines(3));
     try {
       const r = await request('api.php', {
         method: 'POST',
@@ -405,12 +411,13 @@ export function initModals(ctx) {
       aiBriefBody.replaceChildren(el('span', 'bad', `Fleet brief failed: ${e.message}`));
     } finally {
       aiBriefBtn.disabled = false;
+      aiBriefBtn.removeAttribute('aria-busy');
       aiBriefBtn.textContent = 'Refresh brief';
     }
   }
 
   async function loadCachedOrRunBrief() {
-    aiBriefBody.replaceChildren(el('span', 'muted', 'Loading latest fleet brief…'));
+    aiBriefBody.replaceChildren(el('span', 'muted', 'Loading latest fleet brief…'), skeletonLines(3));
     try {
       const data = await request('api.php?view=brief');
       if (data.brief) {
@@ -427,9 +434,10 @@ export function initModals(ctx) {
     if (q.length < 2) return;
     const aiInfo = ctx.getAiInfo();
     aiAskBtn.disabled = true;
+    aiAskBtn.setAttribute('aria-busy', 'true');
     aiAskBtn.textContent = 'Thinking…';
     aiAskBody.hidden = false;
-    aiAskBody.replaceChildren(el('span', 'muted', `Asking ${aiInfo.provider}…`));
+    aiAskBody.replaceChildren(el('span', 'muted', `Asking ${aiInfo.provider}…`), skeletonLines(3));
     try {
       const r = await request('api.php', {
         method: 'POST',
@@ -443,6 +451,7 @@ export function initModals(ctx) {
       aiAskBody.replaceChildren(el('span', 'bad', `Ask failed: ${e.message}`));
     } finally {
       aiAskBtn.disabled = false;
+      aiAskBtn.removeAttribute('aria-busy');
       aiAskBtn.textContent = 'Ask';
     }
   }
@@ -471,7 +480,7 @@ export function initModals(ctx) {
 
   async function loadHealth() {
     healthMeta.textContent = 'Probing server API scopes…';
-    healthBody.textContent = 'Loading…';
+    healthBody.replaceChildren(skeletonLines(6));
     try {
       const h = await request('api.php?view=health');
       healthMeta.textContent = `PHP ${h.php_version} (${h.os_family}) · HTTPS ${h.require_https ? 'required' : 'off'}`;
@@ -488,6 +497,7 @@ export function initModals(ctx) {
         { cells: ['Array / Webhook cooldown', `Array ${a.array_warn}% / ${a.array_crit}% · Cooldown ${a.cooldown_minutes}m`] },
         { cells: ['Webhooks / Quiet hours', `${a.webhooks_count} configured · quiet ${a.quiet_hours || 'off'}${a.in_quiet_hours ? ' (active now)' : ''} · AI filter ${a.ai_filter_webhooks ? 'on' : 'off'}`] },
         { cells: ['AI triage & assistant', h.ai?.enabled ? `${h.ai.provider} (${h.ai.model}) · auto-triage ${h.ai.auto_triage ? 'on' : 'off'} · auto fixes ${h.ai.auto_suggest ? 'on' : 'off'} · logs sent with fixes ${h.ai.include_logs ? 'on' : 'off'}` : 'disabled'] },
+        { cells: ['Cortex issues navigator', h.cortex?.enabled ? `enabled (${h.cortex.can_ack ? 'ack enabled' : 'read-only'})` : 'disabled'] },
         { cells: ['Iframe token auth', h.embed?.enabled ? `enabled (${h.embed.read_only ? 'read-only' : 'full control'}) · origins: ${(h.embed.frame_ancestors || []).join(', ') || 'none (framing blocked)'}` : 'disabled'] },
       ]);
 

@@ -27,6 +27,7 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
   'alerts'=>['webhooks'=>[['type'=>'generic','url'=>'http://127.0.0.1:${MOCK}/webhook']]],
   'ai'=>['provider'=>'gemini','api_key'=>'test-gemini-key','base_url'=>'http://127.0.0.1:${MOCK}/gemini'],
   'embed'=>['token'=>'${TOKEN}','read_only'=>false,'frame_ancestors'=>[]],
+  'cortex'=>['url'=>'http://127.0.0.1:${MOCK}','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
   'servers'=>[
     'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
     'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],'alerts'=>['cpu_temp_warn'=>60]],
@@ -316,6 +317,7 @@ async function tests() {
   await click(Q('#fleet-search'));
   await type('disk1');
   ok('first search hit selected', await eventually(`${selected} === 'search-hit-0'`));
+  ok('search highlights matching text', await js(`document.querySelector('#fleet-results mark')?.textContent.toLowerCase() === 'disk1'`));
   await key('ArrowDown', 40);
   ok('arrow key moves selection', await js(selected) === 'search-hit-1');
   await key('Enter', 13, '\r');
@@ -367,10 +369,48 @@ async function tests() {
   await click(Q('#confirm-yes'));
   ok('maintenance can be ended', await eventually(`!${head}.includes('until turned off')`));
 
-  // Long graph ranges
+  // Long graph ranges & synced hover without full SVG redraw
+  await js(`document.querySelector('#charts svg').scrollIntoView({ block: 'center' })`);
+  await wait(120);
+  ok('segmented range thumb positioned', await js(`parseFloat(document.querySelector('#range .seg-thumb')?.style.width || '0') > 0`));
+  await js(`window.__chartDataNode = document.querySelector('#charts svg .chart-data > *')`);
+  const svgRect = await js(`(() => { const r = document.querySelector('#charts svg').getBoundingClientRect(); return [r.x + r.width * 0.6, r.y + r.height * 0.5]; })()`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: svgRect[0], y: svgRect[1] });
+  await wait(120);
+  ok('chart hover syncs crosshairs across all graphs without rebuilding data layer', await js(`document.querySelectorAll('#charts .chart-hover .cross').length === 6 && window.__chartDataNode === document.querySelector('#charts svg .chart-data > *')`));
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
   await click(Q('#range button[data-window="604800"]'));
   ok('7 day range', await eventually(`[...document.querySelectorAll('#charts svg text')].some(n => n.textContent === '-7d')`));
   await click(Q('#range button[data-window="300"]'));
+
+  // Cortex unacknowledged issues navigator at the bottom
+  ok('cortex fleet tile rendered', await eventually(`[...document.querySelectorAll('#fleet .fleet-tile')].some(t => t.textContent.includes('Cortex issues') && t.textContent.includes('3'))`));
+  ok('cortex navigator sits at the bottom after servers', await eventually(`!document.getElementById('cortex').hidden && document.querySelectorAll('#cortex .cortex-item').length === 3 && (document.getElementById('servers').compareDocumentPosition(document.getElementById('cortex')) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0`));
+  ok('cortex navigator starts on issue 1 of 3', await js(`document.querySelector('#cortex .cortex-pos')?.textContent === 'Issue 1 of 3'`));
+  await click(Q('#cortex-logs-btn'));
+  ok('cortex recent logs expand inline', await eventually(`document.querySelector('#cortex .cortex-logs-pre')?.textContent.includes('restarting transcoder worker')`));
+  await click(Q('#cortex-corr-btn'));
+  ok('cortex correlate expands cross-host events', await eventually(`document.querySelector('#cortex .cortex-corr-list')?.textContent.includes('NFS timeout talking to MOCK')`));
+  await click(Q('#cortex-ai-btn'));
+  ok('cortex AI diagnosis renders inline', await eventually(`document.querySelector('#cortex .logs-ai')?.textContent.includes('Container listening normally')`));
+  await click(Q('#cortex-next'));
+  ok('cortex next steps to issue 2', await js(`document.querySelector('#cortex .cortex-pos')?.textContent === 'Issue 2 of 3' && document.querySelector('#cortex .cortex-detail')?.textContent.includes('blk_update_request')`));
+  await click(Q('#cortex-prev'));
+  ok('cortex prev returns to issue 1', await js(`document.querySelector('#cortex .cortex-pos')?.textContent === 'Issue 1 of 3'`));
+  await click(Q('#fleet-search'));
+  await type('blk_update');
+  ok('global search matches cortex issues', await eventually(`document.querySelector('#fleet-results')?.textContent.includes('Cortex')`));
+  await key('Enter', 13, '\r');
+  ok('global search jumps directly to cortex issue', await eventually(`document.querySelector('#cortex .cortex-pos')?.textContent === 'Issue 2 of 3'`));
+  await click(Q('#cortex-prev'));
+  await click(Q('#cortex-ack-btn'));
+  ok('cortex ack removes issue and advances', await eventually(`document.querySelectorAll('#cortex .cortex-item').length === 2 && document.querySelector('#cortex .cortex-pos')?.textContent === 'Issue 1 of 2'`));
+  await click(Q('#cortex-show-ack'));
+  ok('cortex show acknowledged reveals acked issue', await eventually(`document.querySelectorAll('#cortex .cortex-item').length === 3 && !!document.querySelector('#cortex .cortex-item.is-acked')`));
+  await click(Q('#cortex .cortex-item.is-acked'));
+  await click(Q('#cortex-ack-btn'));
+  ok('cortex unack restores issue to unacknowledged', await eventually(`!document.querySelector('#cortex .cortex-item.is-acked')`));
+  await click(Q('#cortex-show-ack'));
 
   // Layout
   await js(`localStorage.setItem('unraid-open-sections', '["a-docker","a-disks","a-capacity","a-availability","c-vms"]')`);
@@ -392,7 +432,7 @@ async function tests() {
 }
 
 try {
-  for (const port of [MOCK, MOCK2]) run('php', ['-S', `127.0.0.1:${port}`, 'tests/mock_unraid.php']);
+  for (const port of [MOCK, MOCK2]) run('php', ['-S', `127.0.0.1:${port}`, 'tests/mock_unraid.php'], { MOCK_CORTEX_STATE: join(TMP, `cortex-${port}.json`) });
   // A leftover server on one of these ports would silently be tested instead.
   const web = run('php', ['-S', `127.0.0.1:${WEB}`, '-t', 'public'], { UNRAID_DASH_CONFIG: join(TMP, 'config.php'), PHP_CLI_SERVER_WORKERS: '4' });
   await wait(1000);

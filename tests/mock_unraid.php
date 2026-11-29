@@ -76,6 +76,166 @@ if (str_starts_with($uri, '/claude/v1/messages')) {
     return;
 }
 
+if (str_starts_with($uri, '/api/correlate')) {
+    if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer test-cortex-api-token') {
+        http_response_code(401);
+        echo json_encode(['error' => 'Unauthorized']);
+        return;
+    }
+    $ref = (string) ($_GET['reference_time'] ?? gmdate('c'));
+    $win = (int) ($_GET['window_minutes'] ?? 5);
+    echo json_encode([
+        'reference_time' => $ref,
+        'window_minutes' => $win,
+        'window_from'    => gmdate('c', time() - 300),
+        'window_to'      => gmdate('c', time() + 300),
+        'severity_min'   => 'warning',
+        'total_events'   => 2,
+        'truncated'      => false,
+        'hosts_count'    => 2,
+        'hosts'          => [
+            [
+                'hostname'    => 'MOCK',
+                'event_count' => 1,
+                'events'      => [['id' => 201, 'timestamp' => $ref, 'hostname' => 'MOCK', 'severity' => 'err', 'app_name' => 'plex', 'message' => 'transcoder OOM spike']],
+            ],
+            [
+                'hostname'    => 'MOCK2',
+                'event_count' => 1,
+                'events'      => [['id' => 202, 'timestamp' => $ref, 'hostname' => 'MOCK2', 'severity' => 'warning', 'app_name' => 'kernel', 'message' => 'NFS timeout talking to MOCK']],
+            ],
+        ],
+    ]);
+    return;
+}
+
+if (str_starts_with($uri, '/api/tail')) {
+    if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer test-cortex-api-token') {
+        http_response_code(401);
+        echo json_encode(['error' => 'Unauthorized']);
+        return;
+    }
+    $host = (string) ($_GET['host'] ?? 'MOCK');
+    $app = (string) ($_GET['app'] ?? 'plex');
+    echo json_encode([
+        'count' => 2,
+        'logs'  => [
+            ['id' => 101, 'timestamp' => gmdate('c', time() - 180), 'hostname' => $host, 'app_name' => $app, 'severity' => 'err', 'message' => 'transcoder failed with exit code 137'],
+            ['id' => 102, 'timestamp' => gmdate('c', time() - 60), 'hostname' => $host, 'app_name' => $app, 'severity' => 'warning', 'message' => 'restarting transcoder worker'],
+        ],
+    ]);
+    return;
+}
+
+if (str_starts_with($uri, '/api/errors/')) {
+    if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer test-cortex-api-token') {
+        http_response_code(401);
+        echo json_encode(['error' => 'Unauthorized']);
+        return;
+    }
+    $stateFile = getenv('MOCK_CORTEX_STATE') ?: (sys_get_temp_dir() . '/mock-cortex-' . ($_SERVER['SERVER_PORT'] ?? '0') . '.json');
+    $acked = is_file($stateFile) ? (json_decode((string) file_get_contents($stateFile), true) ?: []) : [];
+    $all = [
+        [
+            'signature_hash'  => 'sig_a1b2c3d4e5f6',
+            'template'        => 'transcoder failed with exit code <num>',
+            'sample_message'  => 'transcoder failed with exit code 137',
+            'severity'        => 'err',
+            'sample_hostname' => 'MOCK',
+            'sample_app_name' => 'plex',
+            'first_seen_at'   => gmdate('c', time() - 7200),
+            'last_seen_at'    => gmdate('c', time() - 120),
+            'total_count'     => 42,
+            'count_last_1h'   => 7,
+        ],
+        [
+            'signature_hash'  => 'sig_b2c3d4e5f6a7',
+            'template'        => 'blk_update_request: I/O error, dev <dev>, sector <num>',
+            'sample_message'  => 'blk_update_request: I/O error, dev sdb, sector 991234',
+            'severity'        => 'crit',
+            'sample_hostname' => 'MOCK2',
+            'sample_app_name' => 'kernel',
+            'first_seen_at'   => gmdate('c', time() - 3600),
+            'last_seen_at'    => gmdate('c', time() - 60),
+            'total_count'     => 9,
+            'count_last_1h'   => 3,
+        ],
+        [
+            'signature_hash'  => 'sig_c3d4e5f6a7b8',
+            'template'        => 'container healthcheck timed out after <dur>',
+            'sample_message'  => 'container healthcheck timed out after 30s',
+            'severity'        => 'warning',
+            'sample_hostname' => 'MOCK',
+            'sample_app_name' => 'dockerd',
+            'first_seen_at'   => gmdate('c', time() - 5400),
+            'last_seen_at'    => gmdate('c', time() - 300),
+            'total_count'     => 15,
+            'count_last_1h'   => 2,
+        ],
+    ];
+    $path = parse_url($uri, PHP_URL_PATH);
+    if ($path === '/api/errors/unaddressed') {
+        $incAck = ($_GET['include_acknowledged'] ?? 'false') === 'true';
+        $sigs = [];
+        foreach ($all as $row) {
+            $ackAt = $acked[$row['signature_hash']] ?? null;
+            if (!$incAck && $ackAt !== null) {
+                continue;
+            }
+            $row['acknowledged_at'] = $ackAt;
+            $sigs[] = $row;
+        }
+        echo json_encode([
+            'signatures'                 => $sigs,
+            'filtered_count'             => 1,
+            'candidate_rows'             => count($all),
+            'candidate_cap'              => 5000,
+            'candidate_window_truncated' => false,
+        ]);
+        return;
+    }
+    if ($path === '/api/errors/ack' || $path === '/api/errors/unack') {
+        if (($_SERVER['HTTP_X_CORTEX_ADMIN_TOKEN'] ?? '') !== 'test-cortex-admin-token') {
+            http_response_code(403);
+            echo json_encode(['error' => 'Forbidden']);
+            return;
+        }
+        $body = json_decode((string) file_get_contents('php://input'), true);
+        if (!is_array($body)) {
+            http_response_code(400);
+            echo json_encode(['error' => 'Invalid JSON']);
+            return;
+        }
+        $allowedKeys = $path === '/api/errors/ack' ? ['signature_hash', 'notes'] : ['signature_hash', 'reason'];
+        if (array_diff(array_keys($body), $allowedKeys)) {
+            http_response_code(400);
+            echo json_encode(['error' => 'Unknown field']);
+            return;
+        }
+        $hash = (string) ($body['signature_hash'] ?? '');
+        $exists = array_filter($all, fn($r) => $r['signature_hash'] === $hash);
+        if (!$exists) {
+            http_response_code(404);
+            echo json_encode(['error' => "Signature '$hash' not found"]);
+            return;
+        }
+        $now = gmdate('Y-m-d\TH:i:s.000\Z');
+        if ($path === '/api/errors/ack') {
+            $acked[$hash] = $now;
+            file_put_contents($stateFile, json_encode($acked), LOCK_EX);
+            echo json_encode(['signature_hash' => $hash, 'acknowledged_at' => $now, 'actor' => 'api']);
+        } else {
+            unset($acked[$hash]);
+            file_put_contents($stateFile, json_encode($acked), LOCK_EX);
+            echo json_encode(['signature_hash' => $hash, 'unacked_at' => $now, 'actor' => 'api']);
+        }
+        return;
+    }
+    http_response_code(404);
+    echo json_encode(['error' => 'Not found']);
+    return;
+}
+
 if (($_SERVER['HTTP_X_API_KEY'] ?? '') !== 'test-key') {
     echo json_encode(['errors' => [['message' => 'Invalid API key']]]);
     return;

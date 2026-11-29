@@ -70,15 +70,72 @@ export function noteDomId(serverKey, noteId) {
   return `note-${serverKey}-${String(noteId).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 }
 
+export function debounce(fn, ms = 80) {
+  let t = 0;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => { t = 0; fn(...args); }, ms);
+  };
+}
+
+// Highlight matching substrings with <mark> safely via text nodes (never innerHTML).
+export function highlightText(text, query) {
+  const s = String(text ?? '');
+  const q = String(query ?? '').trim();
+  if (!q) return document.createTextNode(s);
+  const frag = document.createDocumentFragment();
+  const lower = s.toLowerCase();
+  const needle = q.toLowerCase();
+  let pos = 0;
+  while (pos < s.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx === -1) { frag.append(s.slice(pos)); break; }
+    if (idx > pos) frag.append(s.slice(pos, idx));
+    frag.append(el('mark', '', s.slice(idx, idx + needle.length)));
+    pos = idx + needle.length;
+  }
+  return frag;
+}
+
+export function skeletonLines(count = 4) {
+  const widths = [92, 78, 86, 64, 88, 72];
+  return el('div', 'skeleton-stack', ...Array.from({ length: count }, (_, i) => {
+    const line = el('div', 'skeleton-line');
+    line.style.width = `${widths[i % widths.length]}%`;
+    return line;
+  }));
+}
+
+export function skeletonFleet(count = 6) {
+  return Array.from({ length: count }, () => el('div', 'fleet-tile skeleton-tile',
+    el('span', 'skeleton-line sk-sm'),
+    el('span', 'skeleton-line sk-lg'),
+    el('span', 'skeleton-line sk-md')));
+}
+
+export function skeletonCard() {
+  return el('article', 'card-skeleton',
+    el('div', 'skeleton-line sk-head'),
+    el('div', 'skeleton-line sk-bar'),
+    el('div', 'skeleton-line sk-bar'),
+    el('div', 'skeleton-line sk-md'),
+    el('div', 'skeleton-line sk-sm'));
+}
+
 function bar(pct, low = 70, high = 85) {
-  const m = el('meter');
-  m.min = 0; m.max = 100; m.optimum = 0; m.low = low; m.high = Math.max(low, high);
-  m.value = pct || 0;
+  const v = Math.max(0, Math.min(100, Number(pct) || 0));
+  const hi = Math.max(low, high);
+  const level = v >= hi ? 'level-bad' : v >= low ? 'level-warn' : 'level-ok';
+  const m = el('meter', level);
+  m.min = 0; m.max = 100; m.optimum = 0; m.low = low; m.high = hi;
+  m.value = v;
   return m;
 }
 
-export function meter(label, pct, detail, warn, crit) {
-  return el('div', 'meter', el('span', '', label), bar(pct, warn, crit), el('span', 'num', detail ?? `${Math.round(pct)}%`));
+export function meter(label, pct, detail, warn, crit, meterKey) {
+  const m = bar(pct, warn, crit);
+  if (meterKey) m.dataset.meterKey = meterKey;
+  return el('div', 'meter', el('span', '', label), m, el('span', 'num', detail ?? `${Math.round(pct)}%`));
 }
 
 // Compact fill bar for a table cell.
@@ -86,6 +143,20 @@ export function usage(pct, warn, crit) {
   const m = bar(pct, warn, crit);
   m.setAttribute('aria-label', `${Math.round(pct)}% used`);
   return el('span', 'usage', m, el('span', `num ${pct >= crit ? 'bad' : pct >= warn ? 'warn' : ''}`, `${Math.round(pct)}%`));
+}
+
+// Animated progress bar for an active parity check.
+export function parityBar(pct, paused) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const fill = el('span', paused ? 'parity-fill paused' : 'parity-fill');
+  fill.style.width = `${clamped}%`;
+  const track = el('div', 'parity-progress', fill);
+  track.setAttribute('role', 'progressbar');
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', '100');
+  track.setAttribute('aria-valuenow', String(Math.round(clamped)));
+  track.setAttribute('aria-label', `Parity check ${Math.round(clamped)}%`);
+  return track;
 }
 
 // Severity shown as a shape as well as a color.

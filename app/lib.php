@@ -436,6 +436,30 @@ function ai_config(): array
     ];
 }
 
+function cortex_config(): array
+{
+    $user = config()['cortex'] ?? [];
+    $user = is_array($user) ? $user : [];
+    $rawUrl = rtrim(trim((string) ($user['url'] ?? '')), '/');
+    $url = preg_match('#^https?://#i', $rawUrl) ? $rawUrl : '';
+    $apiToken = trim((string) ($user['api_token'] ?? ''));
+    $adminToken = trim((string) ($user['admin_token'] ?? ''));
+    $rawPublic = rtrim(trim((string) ($user['public_url'] ?? '')), '/');
+    $publicUrl = preg_match('#^https?://#i', $rawPublic) ? $rawPublic : $url;
+    $limit = is_numeric($user['limit'] ?? null) ? max(1, min(500, (int) $user['limit'])) : 50;
+    $enabled = $url !== '' && $apiToken !== '';
+    return [
+        'enabled'     => $enabled,
+        'can_ack'     => $enabled && $adminToken !== '',
+        'url'         => $url,
+        'public_url'  => $enabled ? $publicUrl : '',
+        'api_token'   => $apiToken,
+        'admin_token' => $adminToken,
+        'verify_tls'  => ($user['verify_tls'] ?? true) !== false,
+        'limit'       => $limit,
+    ];
+}
+
 function audit(string $event): void
 {
     $line = gmdate('c') . ' ' . ($_SERVER['REMOTE_ADDR'] ?? '-') . ' ' . str_replace(["\r", "\n"], ' ', $event) . "\n";

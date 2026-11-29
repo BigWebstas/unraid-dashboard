@@ -1,5 +1,5 @@
 'use strict';
-import { el } from './dom.js?v=1.7.0';
+import { el } from './dom.js?v=1.9.0';
 
 export function stored(key, fallback) {
   try {
@@ -23,30 +23,86 @@ export function persistedSet(key) {
 }
 
 // ---- Toasts ----------------------------------------------------------------
+const TOAST_MS = 5000;
+const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
 export function toast(text, { bad = false, sticky = false } = {}) {
   const host = document.getElementById('toasts');
   const body = el('span', 'toast-text');
   const close = el('button', 'small', '✕');
   close.type = 'button';
   close.setAttribute('aria-label', 'Dismiss message');
-  const node = el('div', 'toast', body, close);
+  const bar = el('span', 'toast-bar');
+  bar.setAttribute('aria-hidden', 'true');
+  const node = el('div', 'toast', body, close, bar);
   let timer = null;
-  const remove = () => {
-    clearTimeout(timer);
+  let remaining = TOAST_MS;
+  let startedAt = 0;
+  let autoDismiss = false;
+  let removing = false;
+
+  const finalizeRemove = () => {
     node.remove();
     if (!host.childElementCount && host.matches(':popover-open')) host.hidePopover();
   };
+  const remove = () => {
+    if (removing) return;
+    removing = true;
+    clearTimeout(timer);
+    if (!node.isConnected || prefersReducedMotion()) {
+      finalizeRemove();
+      return;
+    }
+    node.classList.add('toast-leaving');
+    let done = false;
+    const finish = () => { if (!done) { done = true; finalizeRemove(); } };
+    node.addEventListener('animationend', finish, { once: true });
+    setTimeout(finish, 220);
+  };
+  const startTimer = ms => {
+    clearTimeout(timer);
+    if (!autoDismiss || removing) return;
+    remaining = Math.max(0, ms);
+    startedAt = Date.now();
+    timer = setTimeout(remove, remaining);
+  };
+  const pauseTimer = () => {
+    if (!autoDismiss || !timer || removing) return;
+    clearTimeout(timer);
+    timer = null;
+    remaining = Math.max(0, remaining - (Date.now() - startedAt));
+    node.classList.add('toast-paused');
+  };
+  const resumeTimer = () => {
+    if (!autoDismiss || removing) return;
+    node.classList.remove('toast-paused');
+    startTimer(remaining);
+  };
+
+  node.addEventListener('pointerenter', pauseTimer);
+  node.addEventListener('pointerleave', resumeTimer);
+  node.addEventListener('focusin', pauseTimer);
+  node.addEventListener('focusout', e => { if (!node.contains(e.relatedTarget)) resumeTimer(); });
+
   const update = (msg, isBad = false, keep = false) => {
     clearTimeout(timer);
+    timer = null;
+    removing = false;
+    node.classList.remove('toast-leaving', 'toast-paused');
     body.textContent = `${isBad ? '✖ ' : ''}${msg}`;
-    node.className = isBad ? 'toast bad' : 'toast';
+    autoDismiss = !isBad && !keep;
+    node.className = `${isBad ? 'toast bad' : 'toast'}${autoDismiss ? ' toast-timed' : ''}`;
     node.setAttribute('role', isBad ? 'alert' : 'status');
+    // Restart countdown progress bar cleanly if this toast was previously sticky.
+    bar.style.animation = 'none';
+    void bar.offsetWidth;
+    bar.style.animation = '';
     if (!node.isConnected) host.append(node);
     // Re-open so the stack sits above any dialog opened since the last message.
     if (host.matches(':popover-open')) host.hidePopover();
     host.showPopover();
     // Failures stay until dismissed.
-    if (!isBad && !keep) timer = setTimeout(remove, 5000);
+    if (autoDismiss) startTimer(TOAST_MS);
   };
   close.addEventListener('click', remove);
   update(text, bad, sticky);
@@ -156,8 +212,8 @@ document.addEventListener('click', e => {
 export function applyBusy() {
   for (const b of document.querySelectorAll('button')) {
     const on = busy.has(focusKey(b));
-    if (on) { b.setAttribute('aria-busy', 'true'); b.disabled = true; }
-    else if (b.getAttribute('aria-busy')) { b.removeAttribute('aria-busy'); b.disabled = false; }
+    if (on) { b.setAttribute('aria-busy', 'true'); b.dataset.busyManaged = '1'; b.disabled = true; }
+    else if (b.dataset.busyManaged) { b.removeAttribute('aria-busy'); delete b.dataset.busyManaged; b.disabled = false; }
   }
 }
 
@@ -166,12 +222,12 @@ export function markBusy() {
   const from = origin;
   if (!from) return () => {};
   busy.set(from.key, (busy.get(from.key) || 0) + 1);
-  if (from.node?.isConnected) { from.node.setAttribute('aria-busy', 'true'); from.node.disabled = true; }
+  if (from.node?.isConnected) { from.node.setAttribute('aria-busy', 'true'); from.node.dataset.busyManaged = '1'; from.node.disabled = true; }
   applyBusy();
   return () => {
     const n = (busy.get(from.key) || 1) - 1;
     if (n) busy.set(from.key, n); else busy.delete(from.key);
-    if (!n && from.node?.getAttribute('aria-busy')) { from.node.removeAttribute('aria-busy'); from.node.disabled = false; }
+    if (!n && from.node?.dataset.busyManaged) { from.node.removeAttribute('aria-busy'); delete from.node.dataset.busyManaged; from.node.disabled = false; }
     applyBusy();
   };
 }

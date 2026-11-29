@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, maintText, untilClock, noteDomId } from './dom.js?v=1.7.0';
-import { stored, store } from './ui.js?v=1.7.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, maintText, untilClock, noteDomId } from './dom.js?v=1.9.0';
+import { stored, store } from './ui.js?v=1.9.0';
 
 const NOTIFY_KEY = 'unraid-desktop-alerts';
 let showSnoozed = false;
@@ -52,7 +52,7 @@ export function pushDesktopNotifications(alerts) {
   knownAlerts = currentIds;
 }
 
-export function renderFleetSummary(fleetBox, servers, alerts, limitsFor, jump) {
+export function renderFleetSummary(fleetBox, servers, alerts, limitsFor, jump, cortexSummary = null) {
   if (!servers || !servers.length) {
     fleetBox.hidden = true;
     return;
@@ -111,16 +111,37 @@ export function renderFleetSummary(fleetBox, servers, alerts, limitsFor, jump) {
   const to = (key, section) => key ? () => jump(key, section) : null;
   const firstDown = servers.find(s => !s.reachable);
 
-  fleetBox.hidden = false;
-  fleetBox.replaceChildren(
+  const tiles = [
     tile('Servers', `${online}/${servers.length}`, online === servers.length ? 'all online' : `${servers.length - online} offline`, online < servers.length ? 'bad' : '', to((firstDown || servers[0]).key)),
     tile('Fleet array', totalKb ? `${bytes(freeKb)} free` : '–', totalKb ? `of ${bytes(totalKb)}` : 'pool-only', '', to(fullest, 'disks')),
     tile('Docker', `${cRun}/${cTotal}`, cUpd ? `${cUpd} update${cUpd === 1 ? '' : 's'} available` : 'running', '', to(dockerSrv, 'docker')),
     tile('Peak CPU / RAM', `${peakCpu !== null ? `${Math.round(peakCpu)}%` : '–'} / ${peakMem !== null ? `${Math.round(peakMem)}%` : '–'}`, 'across servers', '', to(cpuSrv)),
     tile('Hottest disk', hotTemp ? `${hotTemp}°C` : '–', hotSrv || '', hotTemp >= hotCrit ? 'bad' : hotTemp >= hotWarn ? 'warn' : '', to(hotKey, 'disks')),
     tile('Active alerts', String(activeAlerts.length), critAlerts ? `${critAlerts} critical` : activeAlerts.length ? 'warnings only' : 'all clear', critAlerts ? 'bad' : activeAlerts.length ? 'warn' : '',
-      activeAlerts.length ? () => document.getElementById('alerts').scrollIntoView({ behavior: 'smooth', block: 'start' }) : null)
-  );
+      activeAlerts.length ? () => document.getElementById('alerts').scrollIntoView({ behavior: 'smooth', block: 'start' }) : null),
+  ];
+  if (cortexSummary?.enabled) {
+    const hasCount = typeof cortexSummary.unacked === 'number';
+    const u = hasCount ? cortexSummary.unacked : null;
+    const e = hasCount ? (cortexSummary.errors || 0) : 0;
+    tiles.push(tile(
+      'Cortex issues',
+      hasCount ? String(u) : '…',
+      !hasCount ? 'loading' : e ? `${e} error+` : u ? 'warnings only' : 'all clear',
+      e ? 'bad' : u ? 'warn' : '',
+      () => {
+        const sec = document.getElementById('cortex');
+        if (!sec) return;
+        sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        sec.classList.remove('flash');
+        void sec.offsetWidth;
+        sec.classList.add('flash');
+      }
+    ));
+  }
+
+  fleetBox.hidden = false;
+  fleetBox.replaceChildren(...tiles);
 }
 
 function renderTriageSummary(servers, ctx) {

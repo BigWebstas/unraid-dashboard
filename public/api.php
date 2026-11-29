@@ -5,6 +5,7 @@ require APP_DIR . '/lib.php';
 require APP_DIR . '/unraid.php';
 require APP_DIR . '/alerts.php';
 require APP_DIR . '/ai.php';
+require APP_DIR . '/cortex.php';
 boot();
 
 // Read-only summary for automation. Its own token grants nothing else.
@@ -20,8 +21,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'summary')
     $snap = status_all_cached(config()['servers'], true);
     $status = attach_cached_triage($snap['servers'], ai_config());
     $info = attach_alert_state(evaluate_alerts($status, alert_config()));
+    $cxSum = cortex_config()['enabled'] ? cortex_cache_summary() : null;
     header('Content-Type: application/json');
-    echo json_encode(fleet_summary($status, $info['alerts'], $snap['time']));
+    echo json_encode(fleet_summary($status, $info['alerts'], $snap['time'], $cxSum));
     exit;
 }
 
@@ -131,6 +133,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
     $c = config();
     $alertsCfg = alert_config();
     $ai = ai_config();
+    $cortex = cortex_config();
     $dataDir = $c['data_dir'] ?? '';
     header('Content-Type: application/json');
     echo json_encode([
@@ -178,6 +181,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'health') 
             'read_only'       => $embedCfg['read_only'],
             'frame_ancestors' => $embedCfg['frame_ancestors'],
         ],
+        'cortex'            => [
+            'enabled' => $cortex['enabled'],
+            'can_ack' => $cortex['can_ack'],
+        ],
         'servers'           => probe_server_scopes($servers),
     ]);
     exit;
@@ -188,6 +195,74 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'brief') {
     session_write_close();
     header('Content-Type: application/json');
     echo json_encode(['brief' => read_latest_brief()]);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'cortex') {
+    if (($_GET['active'] ?? '') === '1') {
+        $_SESSION['seen'] = time();
+    }
+    session_write_close();
+    $limit = is_numeric($_GET['limit'] ?? null) ? (int) $_GET['limit'] : 0;
+    $includeAck = ($_GET['include_ack'] ?? '') === '1';
+    $cachedOnly = ($_GET['cached'] ?? '') === '1';
+    $force = ($_GET['force'] ?? '') === '1';
+    [$status, $result] = cortex_unaddressed_cached($limit, $includeAck, $cachedOnly, $force);
+    if ($status === 400 && !cortex_config()['enabled']) {
+        fail(400, is_string($result) ? $result : 'Cortex integration is not configured');
+    }
+    header('Content-Type: application/json');
+    if ($status !== 200 || !is_array($result)) {
+        // Return HTTP 200 with a structured error so IIS / reverse proxies never intercept 502s.
+        $cfg = cortex_config();
+        echo json_encode([
+            'error'      => is_string($result) ? $result : 'Could not fetch Cortex issues',
+            'signatures' => [],
+            'can_ack'    => $cfg['can_ack'],
+            'public_url' => $cfg['public_url'],
+            'cached'     => false,
+            'time'       => time(),
+        ]);
+        exit;
+    }
+    echo json_encode($result);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'cortex_logs') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    $host = is_string($_GET['host'] ?? null) ? $_GET['host'] : '';
+    $app = is_string($_GET['app'] ?? null) ? $_GET['app'] : '';
+    $n = is_numeric($_GET['n'] ?? null) ? (int) $_GET['n'] : 25;
+    [$status, $result] = cortex_recent_logs($host, $app, $n);
+    if ($status === 400 && !cortex_config()['enabled']) {
+        fail(400, is_string($result) ? $result : 'Cortex integration is not configured');
+    }
+    header('Content-Type: application/json');
+    if ($status !== 200 || !is_array($result)) {
+        echo json_encode(['error' => is_string($result) ? $result : 'Could not fetch Cortex logs', 'logs' => []]);
+        exit;
+    }
+    echo json_encode($result);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'cortex_correlate') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    $ref = is_string($_GET['ref'] ?? null) ? $_GET['ref'] : '';
+    $win = is_numeric($_GET['window'] ?? null) ? (int) $_GET['window'] : 5;
+    [$status, $result] = cortex_correlate($ref, $win, 40);
+    if ($status === 400 && !cortex_config()['enabled']) {
+        fail(400, is_string($result) ? $result : 'Cortex integration is not configured');
+    }
+    header('Content-Type: application/json');
+    if ($status !== 200 || !is_array($result)) {
+        echo json_encode(['error' => is_string($result) ? $result : 'Could not correlate Cortex events', 'hosts' => [], 'total_events' => 0]);
+        exit;
+    }
+    echo json_encode($result);
     exit;
 }
 
@@ -210,6 +285,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $force = ($_GET['force'] ?? '') === '1';
     $refreshSlow = ($_GET['refresh_slow'] ?? '') === '1';
     $ai = ai_config();
+    $cortex = cortex_config();
     $snap = status_all_cached($servers, $cachedOnly, $force, $refreshSlow);
     $status = attach_cached_triage($snap['servers'], $ai);
     $cfg = alert_config();
@@ -233,6 +309,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             'auto_suggest' => $ai['auto_suggest'],
             'provider'    => $ai['provider'],
             'model'       => $ai['model'],
+        ],
+        'cortex'      => [
+            'enabled'    => $cortex['enabled'],
+            'can_ack'    => $cortex['can_ack'],
+            'public_url' => $cortex['public_url'],
+            'summary'    => $cortex['enabled'] ? cortex_cache_summary() : null,
         ],
         'webhooks'   => count(is_array($cfg['webhooks'] ?? null) ? $cfg['webhooks'] : []),
         'server_thresholds' => (object) array_filter(array_combine(array_keys($servers), array_map('server_alert_overrides', array_map('strval', array_keys($servers))))),
@@ -285,6 +367,69 @@ if (in_array($action, ['alert_snooze', 'alert_unsnooze', 'alert_unsnooze_all'], 
     }
     header('Content-Type: application/json');
     echo json_encode(['message' => $message]);
+    exit;
+}
+
+if ($action === 'cortex_ack' || $action === 'cortex_unack') {
+    $hash = is_array($in) && is_string($in['signature_hash'] ?? null) ? $in['signature_hash'] : '';
+    $note = is_array($in) && is_string($in['note'] ?? null) ? $in['note'] : '';
+    [$status, $message] = cortex_ack_action($action, $hash, $note);
+    if ($status !== 200) {
+        fail($status, $message);
+    }
+    header('Content-Type: application/json');
+    echo json_encode(['message' => $message]);
+    exit;
+}
+
+if ($action === 'cortex_ack_bulk') {
+    set_time_limit(150);
+    $hashes = is_array($in) && is_array($in['hashes'] ?? null) ? $in['hashes'] : [];
+    $note = is_array($in) && is_string($in['note'] ?? null) ? $in['note'] : '';
+    [$status, $message] = cortex_ack_bulk_action($hashes, $note);
+    if ($status !== 200) {
+        fail($status, $message);
+    }
+    header('Content-Type: application/json');
+    echo json_encode(['message' => $message]);
+    exit;
+}
+
+if ($action === 'cortex_diagnose') {
+    set_time_limit(150);
+    $host = is_array($in) && is_string($in['hostname'] ?? null) ? trim($in['hostname']) : '';
+    $app = is_array($in) && is_string($in['app_name'] ?? null) ? trim($in['app_name']) : '';
+    $sev = is_array($in) && is_string($in['severity'] ?? null) ? trim($in['severity']) : 'err';
+    $tmpl = is_array($in) && is_string($in['template'] ?? null) ? trim($in['template']) : '';
+    $sample = is_array($in) && is_string($in['sample_message'] ?? null) ? trim($in['sample_message']) : '';
+    if ($tmpl === '' && $sample === '') {
+        fail(400, 'Bad request');
+    }
+    $lines = [
+        "Cortex recurring error signature (severity: $sev)",
+        'Host: ' . ($host !== '' ? $host : 'unknown') . ($app !== '' ? " · App: $app" : ''),
+    ];
+    if ($tmpl !== '') {
+        $lines[] = 'Normalized pattern: ' . $tmpl;
+    }
+    if ($sample !== '') {
+        $lines[] = 'Sample message: ' . $sample;
+    }
+    [$lst, $lres] = cortex_recent_logs($host, $app, 20);
+    if ($lst === 200 && is_array($lres) && !empty($lres['logs'])) {
+        $lines[] = 'Recent matching logs from Cortex:';
+        foreach ($lres['logs'] as $entry) {
+            $lines[] = trim(($entry['timestamp'] ?? '') . ' [' . ($entry['severity'] ?? '') . '] ' . ($entry['message'] ?? ''));
+        }
+    }
+    $logText = redact_secrets(implode("\n", $lines));
+    $target = 'Cortex issue' . ($app !== '' ? " ($app)" : '');
+    [$status, $result] = diagnose_logs_with_ai($host !== '' ? $host : 'Cortex', $target, $logText);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'AI diagnosis failed');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
     exit;
 }
 

@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, flag, tempText, isSsd, diskLimits, section, table, noteDomId } from './dom.js?v=1.7.0';
-import { rowMenu } from './ui.js?v=1.7.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.9.0';
+import { rowMenu } from './ui.js?v=1.9.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
@@ -32,7 +32,7 @@ function arrayCard(s, a, parityHistory, ctx) {
   const cap = a.capacity.kilobytes;
   const pct = 100 * Number(cap.used) / Number(cap.total) || 0;
   if (Number(cap.total)) {
-    const m = meter('Array', pct, `${bytes(cap.free)} free of ${bytes(cap.total)}`, ctx.getThresholds(s.key).array_warn ?? 85, ctx.getThresholds(s.key).array_crit ?? 95);
+    const m = meter('Array', pct, `${bytes(cap.free)} free of ${bytes(cap.total)}`, ctx.getThresholds(s.key).array_warn ?? 85, ctx.getThresholds(s.key).array_crit ?? 95, `${s.key}:array`);
     m.dataset.anchor = 'array';
     out.push(m);
   }
@@ -43,6 +43,7 @@ function arrayCard(s, a, parityHistory, ctx) {
     : p.date ? `Last parity check ${new Date(p.date).toLocaleDateString()}: ${String(p.status).toLowerCase()}, ${p.errors ?? 0} errors`
     : 'No parity check recorded';
   out.push(el('p', p.errors > 0 ? 'bad' : 'muted', `${String(a.state).toLowerCase().replaceAll('_', ' ')} · ${parity}`));
+  if (p.running) out.push(parityBar(p.progress ?? 0, Boolean(p.paused)));
   const pCtrl = parityControls(s, a, ctx);
   if (pCtrl) out.push(pCtrl);
 
@@ -490,7 +491,8 @@ function dockerCard(s, dockerData, ctx) {
     })));
     if (!shown.length) tableHost.replaceChildren(el('p', 'muted', 'No matching containers.'));
   };
-  filter.addEventListener('input', () => { ctx.dockerFilter.set(s.key, filter.value); renderRows(); });
+  const debouncedRenderRows = debounce(renderRows, 65);
+  filter.addEventListener('input', () => { ctx.dockerFilter.set(s.key, filter.value); debouncedRenderRows(); });
   renderRows();
 
   const badgeParts = [`${running}/${list.length} running`];
@@ -636,9 +638,9 @@ export function serverCard(s, ctx) {
     const limits = ctx.getThresholds(s.key);
     const detail = s.cpu_temp === undefined ? undefined
       : el('span', '', `${Math.round(pct)}% · `, tempText(s.cpu_temp, limits.cpu_temp_warn ?? 80, limits.cpu_temp_crit ?? 90));
-    add(meter('CPU', pct, detail));
+    add(meter('CPU', pct, detail, undefined, undefined, `${s.key}:cpu`));
   }
-  if (d.metrics?.memory) add(meter('Memory', d.metrics.memory.percentTotal));
+  if (d.metrics?.memory) add(meter('Memory', d.metrics.memory.percentTotal, undefined, undefined, undefined, `${s.key}:mem`));
   if (d.upsDevices?.length) add(upsCard(s, d.upsDevices, ctx));
   if (d.array) add(...arrayCard(s, d.array, d.parityHistory, ctx));
   add(smartCard(s, d.disks || [], d.notifications?.list || [], ctx));

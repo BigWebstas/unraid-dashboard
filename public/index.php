@@ -51,10 +51,11 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.7.0">
+<link rel="stylesheet" href="style.css?v=1.9.1">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
+<div id="load-bar" class="load-bar" aria-hidden="true"></div>
 <header>
   <h1>Unraid servers</h1>
   <div class="search-wrap">
@@ -108,6 +109,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   <button type="button" id="problems-toggle" class="small" aria-pressed="false">Problems only</button>
 </div>
 <main id="servers"></main>
+<section id="cortex" class="cortex-section" aria-label="Cortex unacknowledged issues" hidden></section>
 <dialog id="confirm">
   <p id="confirm-text"></p>
   <menu><button type="button" id="confirm-no">Cancel</button><button type="button" id="confirm-yes">Confirm</button></menu>
@@ -208,8 +210,8 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.7.0"></script>
-<script type="module" src="app.js?v=1.7.0"></script>
+<script src="charts.js?v=1.9.0"></script>
+<script type="module" src="app.js?v=1.9.1"></script>
 <?php else: ?>
 <main class="login">
   <form method="post">

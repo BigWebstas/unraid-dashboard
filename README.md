@@ -109,6 +109,15 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
   unread notifications in the background on dashboard load and during `tools/poll.php` runs
   (set `'auto_triage' => false` for manual-only), caches results in `app/data/ai-triage.php`,
   links each category straight to the matching notifications, and adds `Dismiss N AI-noise`.
+- **Cortex unacknowledged issues navigator (optional)**: Configure `cortex` in `app/config.php`
+  with `'url'`, `'api_token'` (`CORTEX_API_TOKEN`), and optional `'admin_token'`
+  (`CORTEX_API_ADMIN_TOKEN`, enables ack/unack). Adds a fleet summary tile, Home Assistant
+  `view=summary` counts (`cortex_unacked`, `cortex_errors`), AI Fleet Brief / Q&A context,
+  global search hits (`/` or `Ctrl+K`), and a master-detail navigator at the bottom of the
+  page backed by server-side caching (`app/data/cortex-cache.php`, warmed by `tools/poll.php`),
+  IP-to-server & Docker container jump links, inline recent logs (`/api/tail`), cross-host
+  **Correlate ±5m** (`/api/correlate`), one-click AI diagnosis, single & bulk acknowledgement,
+  and a **Show acknowledged** toggle.
 
 ## Home Assistant sensors
 

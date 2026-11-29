@@ -513,11 +513,18 @@ function ai_fleet_snapshot(array $serversStatus, array $alerts): array
             'unread_notes'  => $d['notifications']['overview']['unread'] ?? null,
         ];
     }
-    return [
+    $snap = [
         'time'    => gmdate('c'),
         'servers' => $out,
         'alerts'  => array_map(fn($a) => ['server' => $a['server_name'], 'severity' => $a['severity'], 'title' => $a['title'], 'detail' => $a['detail']], array_slice($alerts, 0, 30)),
     ];
+    if (function_exists('cortex_ai_snapshot')) {
+        $cx = cortex_ai_snapshot();
+        if ($cx !== null) {
+            $snap['cortex_issues'] = $cx;
+        }
+    }
+    return $snap;
 }
 
 /** Generate an AI Fleet Health Brief across all servers. */

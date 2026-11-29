@@ -1,9 +1,10 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request } from './js/dom.js?v=1.7.0';
-import { initModals } from './js/modals.js?v=1.7.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.7.0';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.7.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.7.0';
+import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.9.0';
+import { initModals } from './js/modals.js?v=1.9.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.9.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.9.0';
+import { initCortexNavigator } from './js/cortex.js?v=1.9.1';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.9.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -18,6 +19,9 @@ const pinsBox = document.getElementById('pins');
 const fleetBox = document.getElementById('fleet');
 const alertsBox = document.getElementById('alerts');
 const staleBox = document.getElementById('stale');
+const loadBar = document.getElementById('load-bar');
+const refreshBtn = document.getElementById('refresh');
+const updatedEl = document.getElementById('updated');
 const aiOpenBtn = document.getElementById('ai-open');
 const webhookTestBtn = document.getElementById('webhook-test');
 const refreshRateSel = document.getElementById('refresh-rate');
@@ -35,8 +39,11 @@ const THEME_KEY = 'unraid-theme';
 let thresholds = { disk_temp_warn: 45, disk_temp_crit: 55, cache_temp_warn: 55, cache_temp_crit: 65, disk_temp_rise: 8, cpu_temp_warn: 80, cpu_temp_crit: 90, array_warn: 85, array_crit: 95 };
 let serverThresholds = {};
 let problemsOnly = stored('unraid-problems-only', false) === true;
-let failures = 0, dataTime = 0, renderPending = false;
+let failures = 0, dataTime = 0, renderPending = false, renderPendingForce = false, hasRendered = false;
+const cardSignatures = new Map();
+const prevMeters = new Map();
 let aiInfo = { enabled: false, auto_triage: false, auto_suggest: false, provider: '', model: '' };
+let cortexSummary = null;
 let maintenance = {};
 let lastServers = [];
 let lastAlerts = [];
@@ -91,28 +98,102 @@ function jumpToNotification(serverKey, noteId, category) {
   }, 30);
 }
 
+function hasTextSelection(container) {
+  const sel = window.getSelection?.();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) return false;
+  return Boolean(sel.anchorNode && container.contains(sel.anchorNode));
+}
+
+function cardSignature(s) {
+  const prefix = `${s.key}-`;
+  const openKeys = [...open].filter(k => k.startsWith(prefix)).sort();
+  const pinnedKeys = [...pins].filter(k => k.startsWith(`${s.key}/`)).sort();
+  return JSON.stringify([
+    s,
+    limitsFor(s.key),
+    maintenance[s.key] || 0,
+    problemsOnly,
+    dockerFilter.get(s.key) || '',
+    noteFilter.get(s.key) || '',
+    openKeys,
+    pinnedKeys,
+    aiInfo,
+  ]);
+}
+
+function animateMeters(container) {
+  const toAnimate = [];
+  for (const m of container.querySelectorAll('meter[data-meter-key]')) {
+    const k = m.dataset.meterKey;
+    const next = Number(m.value);
+    const prev = prevMeters.get(k);
+    prevMeters.set(k, next);
+    if (prev !== undefined && Math.abs(prev - next) >= 0.5) {
+      m.value = prev;
+      toAnimate.push([m, next]);
+    }
+  }
+  if (toAnimate.length) {
+    requestAnimationFrame(() => {
+      for (const [m, next] of toAnimate) m.value = next;
+    });
+  }
+}
+
 // Rebuild the summary, alerts and server cards without disturbing what the user is doing.
-function renderAll() {
-  // A refresh would close an open row menu, so wait until it is dismissed.
-  if (rowMenuOpen()) { renderPending = true; return; }
+function renderAll(forceRebuild = true) {
+  // A refresh would close an open row menu or break an active text selection, so wait until it is dismissed.
+  if (rowMenuOpen() || (!forceRebuild && hasTextSelection(root))) {
+    renderPending = true;
+    renderPendingForce ||= forceRebuild;
+    return;
+  }
+  const shouldForce = forceRebuild || renderPendingForce;
   renderPending = false;
+  renderPendingForce = false;
+  const firstPaint = !hasRendered;
+  hasRendered = true;
+
   keepUiState([fleetBox, alertsBox, pinsBox, root], () => {
-    renderFleetSummary(fleetBox, lastServers, lastAlerts, limitsFor, jumpTo);
+    renderFleetSummary(fleetBox, lastServers, lastAlerts, limitsFor, jumpTo, cortexSummary);
     renderAlerts(alertsBox, lastAlerts, lastServers, sharedCtx);
-    root.replaceChildren(...lastServers.map(s => serverCard(s, sharedCtx)));
+    const existing = new Map([...root.querySelectorAll(':scope > article[data-server]')].map(n => [n.dataset.server, n]));
+    const cards = lastServers.map((s, idx) => {
+      const sig = cardSignature(s);
+      const prevNode = existing.get(s.key);
+      if (!shouldForce && prevNode && cardSignatures.get(s.key) === sig) return prevNode;
+      cardSignatures.set(s.key, sig);
+      const card = serverCard(s, sharedCtx);
+      if (firstPaint) {
+        card.classList.add('enter-stagger');
+        card.style.setProperty('--enter-i', String(Math.min(idx, 8)));
+      }
+      return card;
+    });
+    root.replaceChildren(...cards);
+    if (firstPaint) {
+      [...fleetBox.children].forEach((tile, idx) => {
+        tile.classList.add('enter-stagger');
+        tile.style.setProperty('--enter-i', String(Math.min(idx, 6)));
+      });
+    }
     const tiles = pinnedStrip(lastServers, pins, sharedCtx);
     pinsBox.hidden = !tiles.length;
     pinsBox.replaceChildren(...tiles);
   });
+  animateMeters(root);
   applyBusy();
 }
 const limitsFor = key => ({ ...thresholds, ...(serverThresholds[key] || {}) });
 function togglePin(id) {
   if (pins.has(id)) pins.delete(id); else pins.add(id);
   // The menu that asked for this is closing; render once it has.
-  setTimeout(renderAll, 0);
+  setTimeout(() => renderAll(true), 0);
 }
-const flushRender = () => setTimeout(() => { if (renderPending) renderAll(); }, 0);
+const flushRender = () => setTimeout(() => { if (renderPending) renderAll(renderPendingForce); }, 0);
+document.addEventListener('selectionchange', () => {
+  if (renderPending && !rowMenuOpen() && !hasTextSelection(root)) renderAll(renderPendingForce);
+});
 
 function flash(node) {
   node.classList.remove('flash');
@@ -148,6 +229,24 @@ function jumpToAlert(a) {
 }
 
 const modals = initModals({ csrf, say, act, postAction, getAiInfo: () => aiInfo });
+const cortexNav = initCortexNavigator(document.getElementById('cortex'), {
+  csrf,
+  readOnly: isReadOnly,
+  say,
+  ask: modals.ask,
+  getAiInfo: () => aiInfo,
+  getServers: () => lastServers,
+  jumpTo,
+  jumpToContainer(serverKey, containerName) {
+    dockerFilter.set(serverKey, containerName);
+    if (problemsOnly) setProblemsOnly(false); else renderAll(true);
+    jumpTo(serverKey, 'docker');
+  },
+  onSummaryChange(summary) {
+    cortexSummary = summary;
+    if (lastServers.length) renderFleetSummary(fleetBox, lastServers, lastAlerts, limitsFor, jumpTo, cortexSummary);
+  },
+});
 
 const sharedCtx = {
   open,
@@ -229,6 +328,10 @@ async function maybeSuggestFixes(alerts) {
 async function load(afterAction, opts = {}) {
   if (loading) { again ||= afterAction === true; return; }
   loading = true;
+  const manual = Boolean(opts.manual);
+  const forceRebuild = Boolean(opts.force || afterAction === true || !hasRendered);
+  loadBar?.classList.add('active');
+  if (manual && refreshBtn) { refreshBtn.setAttribute('aria-busy', 'true'); refreshBtn.disabled = true; }
   const flag = active ? '1' : '0';
   active = false;
   const params = new URLSearchParams({ active: flag });
@@ -240,6 +343,16 @@ async function load(afterAction, opts = {}) {
     if (data.thresholds) thresholds = data.thresholds;
     serverThresholds = data.server_thresholds || {};
     if (data.ai) aiInfo = data.ai;
+    if (data.cortex?.enabled) {
+      if (!cortexSummary || typeof cortexSummary.unacked !== 'number') {
+        cortexSummary = data.cortex.summary
+          ? { enabled: true, unacked: data.cortex.summary.unacked, errors: data.cortex.summary.errors }
+          : { enabled: true };
+      }
+    } else {
+      cortexSummary = null;
+    }
+    cortexNav.configure(data.cortex);
     maintenance = data.maintenance && typeof data.maintenance === 'object' ? data.maintenance : {};
     if (aiOpenBtn) aiOpenBtn.hidden = !aiInfo.enabled || isReadOnly;
     if (webhookTestBtn) webhookTestBtn.hidden = !(data.webhooks > 0) || isReadOnly;
@@ -247,7 +360,7 @@ async function load(afterAction, opts = {}) {
     lastServers = data.servers || [];
     lastAlerts = alerts;
     chartApi.setThresholds(thresholds, serverThresholds);
-    renderAll();
+    renderAll(forceRebuild);
     pushDesktopNotifications(alerts);
     failures = 0;
     dataTime = data.time * 1000;
@@ -255,16 +368,21 @@ async function load(afterAction, opts = {}) {
     const stamp = new Date(data.time * 1000).toLocaleTimeString();
     // A just-fetched cached copy is current; only an old first paint is followed by a live fetch.
     const refreshing = Boolean(opts.cached && data.cached && (Date.now() / 1000 - data.time) > 12);
-    document.getElementById('updated').textContent = refreshing ? `Cached ${stamp} · refreshing…` : `Updated ${stamp}`;
+    updatedEl.textContent = refreshing ? `Cached ${stamp} · refreshing…` : `Updated ${stamp}`;
+    updatedEl.classList.remove('updated-tick');
+    void updatedEl.offsetWidth;
+    updatedEl.classList.add('updated-tick');
     maybeAutoTriage(lastServers);
     maybeSuggestFixes(alerts);
     triggerLiveFollowup = refreshing;
   } catch (e) {
-    document.getElementById('updated').textContent = `Refresh failed: ${e.message}`;
+    updatedEl.textContent = `Refresh failed: ${e.message}`;
     failures++;
     showStale();
   } finally {
     loading = false;
+    loadBar?.classList.remove('active');
+    if (manual && refreshBtn) { refreshBtn.removeAttribute('aria-busy'); refreshBtn.disabled = false; }
     if (again) { again = false; load(true); }
     else if (triggerLiveFollowup) { load(false, { force: true }); }
   }
@@ -297,12 +415,15 @@ problemsBtn.addEventListener('click', () => setProblemsOnly(!problemsOnly));
 
 // Collapsible graphs
 const graphsBtn = document.getElementById('graphs-toggle');
+let chartApi = null;
 function setGraphs(shown) {
   document.getElementById('charts-wrap').classList.toggle('collapsed', !shown);
   graphsBtn.textContent = shown ? 'Hide graphs' : 'Show graphs';
   graphsBtn.setAttribute('aria-expanded', String(shown));
+  chartApi?.setVisible?.(shown);
 }
-setGraphs(stored('unraid-graphs', true) !== false);
+const graphsInitial = stored('unraid-graphs', true) !== false;
+setGraphs(graphsInitial);
 graphsBtn.addEventListener('click', () => {
   const shown = graphsBtn.getAttribute('aria-expanded') !== 'true';
   store('unraid-graphs', shown);
@@ -361,6 +482,14 @@ function searchFleet(raw) {
       }
     }
   }
+  for (const cx of cortexNav.getIssues()) {
+    const text = `${cx.sample_hostname || ''} ${cx.sample_app_name || ''} ${cx.template || ''} ${cx.sample_message || ''} ${cx.signature_hash || ''}`.toLowerCase();
+    if (text.includes(q)) {
+      const label = (cx.template || cx.sample_message || cx.signature_hash).slice(0, 72);
+      const sub = [cx.severity, cx.sample_app_name, `${cx.total_count}x`].filter(Boolean).join(' · ');
+      push('Cortex', cx.sample_hostname || 'Cortex', label, sub, () => cortexNav.selectIssue(cx.signature_hash));
+    }
+  }
   fleetResults.hidden = false;
   fleetSearch.setAttribute('aria-expanded', 'true');
   activeHit = -1;
@@ -369,8 +498,12 @@ function searchFleet(raw) {
     fleetResults.replaceChildren(el('div', 'muted search-empty', 'No matches across servers.'));
     return;
   }
+  const rawQ = raw.trim();
   fleetResults.replaceChildren(...hits.map((h, i) => {
-    const b = el('button', 'search-hit', el('span', 'pill ai-cat', h.kind), ' ', el('strong', '', `${h.srv}: ${h.label}`), h.sub ? el('span', 'muted', ` · ${h.sub}`) : null);
+    const b = el('button', 'search-hit',
+      el('span', 'pill ai-cat', h.kind), ' ',
+      el('strong', '', `${h.srv}: `, highlightText(h.label, rawQ)),
+      h.sub ? el('span', 'muted', ' · ', highlightText(h.sub, rawQ)) : null);
     b.type = 'button';
     b.id = `search-hit-${i}`;
     b.tabIndex = -1;
@@ -381,7 +514,11 @@ function searchFleet(raw) {
   selectHit(0);
 }
 
-fleetSearch.addEventListener('input', () => searchFleet(fleetSearch.value));
+let searchRaf = 0;
+fleetSearch.addEventListener('input', () => {
+  if (searchRaf) return;
+  searchRaf = requestAnimationFrame(() => { searchRaf = 0; searchFleet(fleetSearch.value); });
+});
 fleetSearch.addEventListener('focus', () => { if (fleetSearch.value) searchFleet(fleetSearch.value); });
 fleetSearch.addEventListener('keydown', e => {
   if (e.key === 'Escape') { e.preventDefault(); fleetSearch.value = ''; closeSearch(); fleetSearch.blur(); return; }
@@ -434,13 +571,18 @@ if (themeBtn) {
 
 webhookTestBtn.addEventListener('click', () => modals.ask('Send a test message to all configured webhooks?', () => actGlobal({ action: 'test_webhooks' }, 'Test webhooks'), { verb: 'Send test' }));
 initDesktopAlerts(document.getElementById('notify-toggle'), say);
-document.getElementById('refresh').addEventListener('click', () => { active = true; load(false, { force: true }); });
+refreshBtn.addEventListener('click', () => { active = true; load(false, { force: true, manual: true }); cortexNav.refresh(false); });
 for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => { active = true; });
 
-const chartApi = window.startCharts(document.getElementById('charts'), document.getElementById('range'), qs => request(`api.php?view=metrics&${qs}`));
+chartApi = window.startCharts(document.getElementById('charts'), document.getElementById('range'), qs => request(`api.php?view=metrics&${qs}`));
+chartApi.setVisible(graphsInitial);
 document.getElementById('metrics-export').addEventListener('click', () => {
   const { csv, label, count } = chartApi.exportCsv();
   if (!count) { say('No chart samples to export yet.', true); return; }
   downloadFile(`unraid-metrics-${label}.csv`, csv, 'text/csv');
 });
+// First-paint skeleton placeholders prevent layout shift while the initial snapshot loads.
+fleetBox.hidden = false;
+fleetBox.replaceChildren(...skeletonFleet(6));
+root.replaceChildren(skeletonCard(), skeletonCard());
 load(false, { cached: true });

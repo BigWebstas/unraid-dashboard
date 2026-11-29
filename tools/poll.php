@@ -13,6 +13,7 @@ require __DIR__ . '/../app/lib.php';
 require __DIR__ . '/../app/unraid.php';
 require __DIR__ . '/../app/alerts.php';
 require __DIR__ . '/../app/ai.php';
+require __DIR__ . '/../app/cortex.php';
 
 $args = array_slice($argv, 1);
 $metricsOnly = in_array('--metrics-only', $args, true);
@@ -80,6 +81,12 @@ if (!$metricsOnly) {
     }
     if ($aiNote !== '') {
         $summary[] = $aiNote;
+    }
+    if (!$alertsOnly && cortex_config()['enabled']) {
+        [$cst, $cres] = cortex_unaddressed_cached(0, false, false, true);
+        $summary[] = $cst === 200 && is_array($cres)
+            ? 'cortex=' . count($cres['signatures'] ?? [])
+            : 'cortex_error=' . (is_string($cres) ? $cres : $cst);
     }
 }
 

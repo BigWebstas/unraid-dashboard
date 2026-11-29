@@ -580,7 +580,7 @@ function send_webhook_message(array $cfg, string $title, string $bodyText, array
 }
 
 /** Compact fleet status for outside automation: counts and alert titles, never keys or URLs. */
-function fleet_summary(array $status, array $alerts, int $time): array
+function fleet_summary(array $status, array $alerts, int $time, ?array $cortexSummary = null): array
 {
     $servers = [];
     foreach ($status as $s) {
@@ -613,7 +613,7 @@ function fleet_summary(array $status, array $alerts, int $time): array
         ];
     }
     $active = array_values(array_filter($alerts, fn($a) => empty($a['snoozed_until'])));
-    return [
+    $out = [
         'time'            => $time,
         'online'          => count(array_filter($servers, fn($s) => $s['online'])),
         'total'           => count($servers),
@@ -622,4 +622,9 @@ function fleet_summary(array $status, array $alerts, int $time): array
         'alerts'          => array_map(fn($a) => ['server' => $a['server_name'], 'severity' => $a['severity'], 'title' => $a['title']], $active),
         'servers'         => (object) $servers,
     ];
+    if ($cortexSummary !== null) {
+        $out['cortex_unacked'] = (int) ($cortexSummary['unacked'] ?? 0);
+        $out['cortex_errors'] = (int) ($cortexSummary['errors'] ?? 0);
+    }
+    return $out;
 }

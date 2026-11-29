@@ -76,6 +76,17 @@ return [
         'token' => '',    // >= 32 random characters; empty disables the feed
     ],
 
+    // Optional Cortex integration for the unacknowledged issues navigator at the bottom of the page.
+    // Leave url or api_token empty to disable. admin_token enables acknowledging/unacknowledging issues.
+    'cortex' => [
+        'url'         => '',   // e.g. 'http://192.168.1.140:3100'
+        'api_token'   => '',   // CORTEX_API_TOKEN (Bearer token for /api/*)
+        'admin_token' => '',   // optional CORTEX_API_ADMIN_TOKEN (X-Cortex-Admin-Token for ack/unack)
+        'public_url'  => '',   // optional browser link to Cortex UI (defaults to url)
+        'verify_tls'  => true, // set false only for self-signed LAN certificates
+        'limit'       => 50,   // max unacknowledged signatures fetched (1..500)
+    ],
+
     // One API key per server (Unraid: Settings > Management Access > API Keys).
     // 'protected' containers and 'protected_vms' can be viewed but never controlled from the page.
     // A server may override any threshold above for itself, e.g. 'alerts' => ['cpu_temp_warn' => 85].

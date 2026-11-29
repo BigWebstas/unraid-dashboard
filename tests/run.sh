@@ -31,6 +31,7 @@ cat >"$T/config.php" <<EOF
         'frame_ancestors'=>['https://ha.example.com'],
     ],
     'summary'=>['token'=>'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'],
+    'cortex'=>['url'=>'http://127.0.0.1:8791','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
     'servers'=>[
         'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
         'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],
@@ -40,7 +41,7 @@ cat >"$T/config.php" <<EOF
 EOF
 mkdir -p "$T/data"
 printf '<?php exit; ?>\n{"servers":{"a":{"SER-LOST":{"unknown_since":%d}}}}' "$(($(date +%s) - 3600))" >"$T/data/smart-state.php"
-MOCK_WEBHOOK_LOG="$T/webhooks.log" php -S 127.0.0.1:8791 tests/mock_unraid.php >"$T/mock.log" 2>&1 & M=$!
+MOCK_WEBHOOK_LOG="$T/webhooks.log" MOCK_CORTEX_STATE="$T/cortex.json" php -S 127.0.0.1:8791 tests/mock_unraid.php >"$T/mock.log" 2>&1 & M=$!
 UNRAID_DASH_CONFIG="$T/config.php" php -S 127.0.0.1:8790 -t public >"$T/web.log" 2>&1 & W=$!
 sleep 1
 U=http://127.0.0.1:8790
@@ -170,7 +171,28 @@ check "maintenance mode end" "$(post "$TOKEN" '{"server":"a","action":"server_ma
 H=$(c "$U/api.php?view=health")
 check "health endpoint data_dir" "$H" '"data_dir_writable":true'
 check "health endpoint scopes" "$H" '"docker":"ok"'
-[[ "$H" != *test-key* && "$H" != *test-gemini-key* && "$H" != *127.0.0.1:8791/webhook* && "$H" != *0123456789abcdef0123456789abcdef* ]] && echo "ok   health leaks no secrets" || { echo "FAIL health leaked secret"; fails=1; }
+[[ "$H" != *test-key* && "$H" != *test-gemini-key* && "$H" != *test-cortex-api-token* && "$H" != *test-cortex-admin-token* && "$H" != *127.0.0.1:8791/webhook* && "$H" != *0123456789abcdef0123456789abcdef* ]] && echo "ok   health leaks no secrets" || { echo "FAIL health leaked secret"; fails=1; }
+check "cortex status advertised" "$S" '"cortex":{"enabled":true,"can_ack":true'
+[[ "$S" != *test-cortex-api-token* && "$S" != *test-cortex-admin-token* ]] && echo "ok   cortex tokens not leaked" || { echo "FAIL cortex token leaked"; fails=1; }
+CX=$(c "$U/api.php?view=cortex")
+check "cortex unaddressed fetched" "$CX" '"signature_hash":"sig_a1b2c3d4e5f6"'
+check "cortex ack needs csrf" "$(post bad '{"action":"cortex_ack","signature_hash":"sig_a1b2c3d4e5f6"}')" "Bad token"
+check "cortex ack works" "$(post "$TOKEN" '{"action":"cortex_ack","signature_hash":"sig_a1b2c3d4e5f6","note":"investigated"}')" "acknowledged"
+[[ "$(c "$U/api.php?view=cortex")" != *sig_a1b2c3d4e5f6* ]] && echo "ok   acked signature hidden by default" || { echo "FAIL acked signature still shown"; fails=1; }
+check "cortex include_ack returns acked" "$(c "$U/api.php?view=cortex&include_ack=1")" '"signature_hash":"sig_a1b2c3d4e5f6"'
+check "cortex unack works" "$(post "$TOKEN" '{"action":"cortex_unack","signature_hash":"sig_a1b2c3d4e5f6","reason":"reopen"}')" "unacknowledged"
+check "cortex unack restores issue" "$(c "$U/api.php?view=cortex")" '"signature_hash":"sig_a1b2c3d4e5f6"'
+check "cortex cache written and guarded" "$(head -1 "$T/data/cortex-cache.php")" '<?php exit; ?>'
+check "cortex cached fetch works" "$(c "$U/api.php?view=cortex&cached=1")" '"cached":true'
+check "cortex recent logs fetched" "$(c "$U/api.php?view=cortex_logs&host=MOCK&app=plex")" 'restarting transcoder worker'
+check "cortex correlate fetched" "$(c "$U/api.php?view=cortex_correlate&ref=2026-11-29T12:00:00Z&window=5")" 'NFS timeout talking to MOCK'
+check "cortex ai diagnose works" "$(post "$TOKEN" '{"action":"cortex_diagnose","hostname":"MOCK","app_name":"plex","severity":"err","template":"transcoder failed","sample_message":"transcoder failed with exit code 137"}')" "Container listening normally"
+check "cortex bulk ack works" "$(post "$TOKEN" '{"action":"cortex_ack_bulk","hashes":["sig_a1b2c3d4e5f6","sig_c3d4e5f6a7b8"],"note":"batch"}')" "Acknowledged 2 Cortex issues"
+post "$TOKEN" '{"action":"cortex_unack","signature_hash":"sig_a1b2c3d4e5f6"}' >/dev/null
+post "$TOKEN" '{"action":"cortex_unack","signature_hash":"sig_c3d4e5f6a7b8"}' >/dev/null
+c "$U/api.php?view=cortex" >/dev/null
+check "cortex in ai snapshot" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; require "app/ai.php"; require "app/cortex.php"; echo json_encode(ai_fleet_snapshot([], []));')" '"unacknowledged_total":3'
+check "cortex audit logged" "$(cat "$T/data/audit.log.php")" "action=cortex_ack signature=sig_a1b2c3d4e5f6 result=ok"
 EMB_TOK=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 EMB_HDR=$(curl -sD - "$U/?token=$EMB_TOK")
 check "embed csp frame-ancestors" "$EMB_HDR" "frame-ancestors 'self' https://ha.example.com"
@@ -183,6 +205,7 @@ SUM_TOK=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
 cp "$T/data/auth-state.php" "$T/auth-state.bak"
 SUM=$(curl -s -H "X-Auth-Token: $SUM_TOK" "$U/api.php?view=summary")
 check "summary feed" "$SUM" '"online":1,"total":2'
+check "summary includes cortex counts" "$SUM" '"cortex_unacked":3,"cortex_errors":2'
 check "summary per server" "$SUM" '"array_percent":73.8'
 [[ "$SUM" != *test-key* && "$SUM" != *127.0.0.1* && "$SUM" != *SER-* && "$SUM" != *csrf* ]] && echo "ok   summary leaks nothing" || { echo "FAIL summary leaked detail"; fails=1; }
 check "summary accepts bearer" "$(curl -s -H "Authorization: Bearer $SUM_TOK" "$U/api.php?view=summary")" '"alerts_critical":'
