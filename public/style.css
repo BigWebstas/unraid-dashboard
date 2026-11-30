@@ -1,7 +1,7 @@
 @supports (interpolate-size: allow-keywords) { :root { interpolate-size: allow-keywords; } }
-:root { color-scheme: light dark; --bg: #f3f4f6; --card: #fff; --text: #17191c; --muted: #626a75; --line: #dde0e5; --bad: #b3261e; --warn: #9a5b00; --ok: #1e7f43; --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17; --ease: cubic-bezier(0.2, 0.8, 0.2, 1); --shimmer-base: rgba(127, 136, 148, 0.14); --shimmer-hi: rgba(127, 136, 148, 0.28); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #101214; --card: #191c20; --text: #e7e9ec; --muted: #98a1ac; --line: #2c3138; --bad: #ff8a80; --warn: #f5b942; --ok: #67d391; --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23; --shimmer-base: rgba(152, 161, 172, 0.12); --shimmer-hi: rgba(152, 161, 172, 0.24); } }
-:root[data-theme="dark"] { color-scheme: dark; --bg: #101214; --card: #191c20; --text: #e7e9ec; --muted: #98a1ac; --line: #2c3138; --bad: #ff8a80; --warn: #f5b942; --ok: #67d391; --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23; --shimmer-base: rgba(152, 161, 172, 0.12); --shimmer-hi: rgba(152, 161, 172, 0.24); }
+:root { color-scheme: light dark; --bg: #f3f4f6; --card: #fff; --text: #17191c; --muted: #626a75; --line: #dde0e5; --bad: #b3261e; --warn: #9a5b00; --ok: #1e7f43; --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600; --series-5: #ee7fac; --series-6: #008a17; --part-1: #4a3aa7; --part-2: #7c6fd0; --ease: cubic-bezier(0.2, 0.8, 0.2, 1); --shimmer-base: rgba(127, 136, 148, 0.14); --shimmer-hi: rgba(127, 136, 148, 0.28); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #101214; --card: #191c20; --text: #e7e9ec; --muted: #98a1ac; --line: #2c3138; --bad: #ff8a80; --warn: #f5b942; --ok: #67d391; --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23; --part-1: #b3a8f0; --part-2: #8272d6; --shimmer-base: rgba(152, 161, 172, 0.12); --shimmer-hi: rgba(152, 161, 172, 0.24); } }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #101214; --card: #191c20; --text: #e7e9ec; --muted: #98a1ac; --line: #2c3138; --bad: #ff8a80; --warn: #f5b942; --ok: #67d391; --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23; --part-1: #b3a8f0; --part-2: #8272d6; --shimmer-base: rgba(152, 161, 172, 0.12); --shimmer-hi: rgba(152, 161, 172, 0.24); }
 :root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px 16px 64px; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; transition: background-color 200ms ease, color 200ms ease; }
@@ -169,6 +169,16 @@ figcaption { font-weight: 600; font-size: 15px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; padding: 0; margin: 6px 0; }
 .key { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin-right: 6px; border-radius: 2px; background: var(--c); }
 .s1 { --c: var(--series-1); } .s2 { --c: var(--series-2); } .s3 { --c: var(--series-3); } .s4 { --c: var(--series-4); } .s5 { --c: var(--series-5); } .s6 { --c: var(--series-6); }
+.key.part { height: 10px; width: 10px; }
+.p1 { --c: var(--part-1); } .p2 { --c: var(--part-2); }
+.area { fill: var(--c); stroke: var(--card); stroke-width: 0.5; }
+.multiples, .cores { display: grid; gap: 10px; }
+.multiple-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; font-size: 12px; margin-bottom: 3px; }
+.multiple-head strong { font-weight: normal; color: var(--muted); }
+.cores { margin-top: 10px; }
+.core-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(18px, 1fr)); gap: 2px; }
+.core { height: 18px; border-radius: 3px; background: color-mix(in srgb, var(--part-1) var(--load), var(--line)); }
+.core:hover { outline: 2px solid var(--text); }
 .plot { position: relative; transition: opacity 160ms ease; }
 .plot svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
 svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }

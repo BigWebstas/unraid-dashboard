@@ -137,10 +137,48 @@ const CPU_TEMP_TTL = 60;
 // How long a drive must stay UNKNOWN before it is reported; longer than one slow-cache cycle.
 const SMART_LOST_AFTER = 900;
 
-/** CPU, memory, fast disk temps (from array), 60s-cached CPU temp, and uplink network counters. */
+/** Power draw (watts) and hottest package temperature from info.cpu.packages; null where not reported. */
+function cpu_packages(?array $p): array
+{
+    $power = $p['totalPower'] ?? null;
+    $temps = array_filter($p['temp'] ?? [], fn($t) => is_numeric($t) && $t > 0);
+    return [
+        'power' => is_numeric($power) && $power > 0 ? round((float) $power, 1) : null,
+        'temp'  => $temps ? round((float) max($temps), 1) : null,
+    ];
+}
+
+/** Per-thread load, plus the user and system shares of total CPU time averaged over all threads. */
+function cpu_cores(array $cpus): array
+{
+    if (!$cpus) {
+        return ['load' => [], 'user' => null, 'system' => null];
+    }
+    $mean = fn(array $keys) => round(array_sum(array_map(
+        fn($c) => array_sum(array_map(fn($k) => (float) ($c[$k] ?? 0), $keys)), $cpus)) / count($cpus), 1);
+    return [
+        'load'   => array_map(fn($c) => (int) round((float) ($c['percentTotal'] ?? 0)), array_values($cpus)),
+        'user'   => $mean(['percentUser', 'percentNice']),
+        'system' => $mean(['percentSystem', 'percentIrq']),
+    ];
+}
+
+/** Reclaimable cache (available but not free) as a share of total memory. */
+function mem_cache_percent(?array $m): ?float
+{
+    $total = (float) ($m['total'] ?? 0);
+    if ($total <= 0 || !isset($m['available'], $m['free'])) {
+        return null;
+    }
+    return round(max(0.0, (float) $m['available'] - (float) $m['free']) / $total * 100, 1);
+}
+
+/** CPU, memory, power, temperatures and uplink network counters. */
 function metrics_all(array $servers, bool $refreshCpuTemp = false): array
 {
-    $fastQuery = '{ metrics { cpu { percentTotal } memory { percentTotal } network { name bytesReceived bytesSent lastUpdated } } }';
+    $fastQuery = '{ metrics { cpu { percentTotal cpus { percentTotal percentUser percentSystem percentNice percentIrq } }
+        memory { percentTotal total available free } network { name bytesReceived bytesSent lastUpdated } } }';
+    $packageQuery = '{ info { cpu { packages { totalPower temp } } } }';
     $diskTempQuery = '{ array { parities { temp } disks { temp } caches { temp } } }';
     $cpuTempQuery = '{ metrics { temperature { sensors { type current { value unit } } } } }';
 
@@ -156,8 +194,11 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
         }
         $jobs["$key|fast"] = [$server, $fastQuery, 8];
         $jobs["$key|disk"] = [$server, $diskTempQuery, 6];
-        $age = $now - (int) ($cachedTemps[$key]['at'] ?? 0);
-        if ($refreshCpuTemp || $age >= CPU_TEMP_TTL) {
+        $jobs["$key|pkg"] = [$server, $packageQuery, 6];
+        // The sensor query is slow, so it runs at most once a minute, and not at all while the
+        // faster queries above supplied both temperatures last time.
+        $age = $now - (int) ($cachedTemps[$key]['sensors_at'] ?? 0);
+        if ($refreshCpuTemp || (empty($cachedTemps[$key]['skip_sensors']) && $age >= CPU_TEMP_TTL)) {
             $jobs["$key|temp"] = [$server, $cpuTempQuery, 12];
             $queriedTemp[$key] = true;
         }
@@ -185,26 +226,32 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
             }
         }
 
-        // CPU temp from 60s-cached metrics.temperature (also fallback for disk_temp if array gave none).
-        $prevCpuTemp = $cachedTemps[$key]['cpu_temp'] ?? null;
-        $prevAt = (int) ($cachedTemps[$key]['at'] ?? 0);
-        $cpuTemp = $prevCpuTemp;
+        // CPU temp from the package readings, else from the sensor query (also a disk_temp fallback).
+        $pkg = cpu_packages($results["$key|pkg"]['data']['info']['cpu']['packages'] ?? null);
+        $skipSensors = $pkg['temp'] !== null && $diskTemp !== null;
+        $prev = $cachedTemps[$key] ?? [];
+        $prevCpuTemp = $prev['cpu_temp'] ?? null;
+        $prevAt = (int) ($prev['at'] ?? 0);
+        $freshCpu = $pkg['temp'];
+        $sensorsAt = (int) ($prev['sensors_at'] ?? 0);
         if (!empty($queriedTemp[$key])) {
+            $sensorsAt = $now;
             $sensors = $results["$key|temp"]['data']['metrics']['temperature']['sensors'] ?? null;
-            $freshCpu = null;
             if (is_array($sensors)) {
                 $extracted = extract_temps($sensors);
-                if ($extracted['cpu_temp'] !== null) {
-                    $freshCpu = $extracted['cpu_temp'];
-                }
-                if ($diskTemp === null && $extracted['disk_temp'] !== null) {
-                    $diskTemp = $extracted['disk_temp'];
-                }
+                $freshCpu ??= $extracted['cpu_temp'];
+                $diskTemp ??= $extracted['disk_temp'];
             }
-            // Keep previous non-null reading for up to 5m if lm-sensors hiccups under high load.
-            $cpuTemp = $freshCpu ?? (($prevCpuTemp !== null && ($now - $prevAt) < 300) ? $prevCpuTemp : null);
-            $newTempEntries[$key] = ['at' => $now, 'cpu_temp' => $cpuTemp];
         }
+        // Keep the previous reading for up to 5m if a source hiccups under high load.
+        $cpuTemp = $freshCpu ?? (($prevCpuTemp !== null && ($now - $prevAt) < 300) ? $prevCpuTemp : null);
+        $newTempEntries[$key] = [
+            'at'           => $freshCpu !== null ? $now : $prevAt,
+            'cpu_temp'     => $cpuTemp,
+            'sensors_at'   => $sensorsAt,
+            'skip_sensors' => $skipSensors,
+        ];
+        $cores = cpu_cores($m['cpu']['cpus'] ?? []);
 
         $out[] = [
             'key'       => $key,
@@ -213,6 +260,11 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
             'mem'       => isset($m['memory']['percentTotal']) ? round((float) $m['memory']['percentTotal'], 1) : null,
             'cpu_temp'  => $cpuTemp,
             'disk_temp' => $diskTemp,
+            'power'     => $pkg['power'],
+            'cpu_user'  => $cores['user'],
+            'cpu_sys'   => $cores['system'],
+            'mem_cache' => mem_cache_percent($m['memory'] ?? null),
+            'cores'     => $cores['load'],
             'net'       => $net ? [
                 'rx'         => array_sum(array_map(fn($n) => (float) $n['bytesReceived'], $net)),
                 'tx'         => array_sum(array_map(fn($n) => (float) $n['bytesSent'], $net)),
@@ -254,7 +306,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
 
     $live = $pollLive ? metrics_all($servers) : null;
     if ($live === null && !empty($existing['names'])) {
-        $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? []];
+        $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? [], 'cores' => $existing['cores'] ?? []];
     } else {
         $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec, &$closed): array {
             $h['names'] = array_values(array_map(fn($k, $s) => [$k, $s['name']], array_keys($servers), $servers));
@@ -288,6 +340,10 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                     } else {
                         unset($prevNet[$k]);
                     }
+                    // Per-thread load is only kept for the latest poll; it is too bulky for history.
+                    if ($s['cores']) {
+                        $h['cores'][$k] = ['t' => $nowMs, 'load' => $s['cores']];
+                    }
                     $v[$k] = [
                         'cpu'       => $s['cpu'],
                         'mem'       => $s['mem'],
@@ -295,6 +351,10 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         'disk_temp' => $s['disk_temp'],
                         'rx'        => $rx,
                         'tx'        => $tx,
+                        'power'     => $s['power'],
+                        'cpu_user'  => $s['cpu_user'],
+                        'cpu_sys'   => $s['cpu_sys'],
+                        'mem_cache' => $s['mem_cache'],
                     ];
                 }
                 $h['prev_net'] = $prevNet;
@@ -309,7 +369,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         $b['n'] = $n;
                         foreach ($v as $sk => $sv) {
                             $cur = $b['v'][$sk] ?? [];
-                            foreach (['cpu', 'mem', 'rx', 'tx'] as $avgKey) {
+                            foreach (['cpu', 'mem', 'rx', 'tx', 'power', 'cpu_user', 'cpu_sys', 'mem_cache'] as $avgKey) {
                                 if ($sv[$avgKey] !== null) {
                                     $cur[$avgKey] = isset($cur[$avgKey])
                                         ? round((($cur[$avgKey] * ($n - 1)) + $sv[$avgKey]) / $n, 1)
@@ -343,7 +403,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
             }
             $h['samples'] = $samples;
             $h['coarse'] = $coarse;
-            return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse];
+            return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse, 'cores' => $h['cores'] ?? []];
         });
     }
 
@@ -392,6 +452,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
         'servers' => $live ?? [],
         'names'   => $history['names'],
         'samples' => $filtered,
+        'cores'   => (object) ($history['cores'] ?? []),
         'now'     => $nowMs,
     ];
 }

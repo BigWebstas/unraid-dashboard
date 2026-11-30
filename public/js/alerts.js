@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, maintText, untilClock, noteDomId } from './dom.js?v=1.9.0';
-import { stored, store } from './ui.js?v=1.9.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, isSsd, diskLimits, maintText, untilClock, noteDomId } from './dom.js?v=1.10.0';
+import { stored, store } from './ui.js?v=1.10.0';
 
 const NOTIFY_KEY = 'unraid-desktop-alerts';
 let showSnoozed = false;

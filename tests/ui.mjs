@@ -252,11 +252,16 @@ async function tests() {
   ok('CPU temperature limit lines include the server override', await eventually(`${limitsOn('CPU temperature')} === 3`));
   ok('override line is labelled', await js(`[...document.querySelectorAll('.limit-label')].some(n => n.textContent.startsWith('MOCK2 CPU warn'))`));
   await click(Q('.legend-btn'));
-  ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
+  ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart:not(.stacked):not(.core-map)')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
   await js('window.__legend = document.activeElement');
   await wait(6000); // one live redraw
   ok('legend focus survives redraw', await js(`document.activeElement === window.__legend && window.__legend.matches('.legend-btn')`));
+  ok('legend also hides the server in the breakdown graphs', await js(`[...document.querySelectorAll('.chart.stacked')].every(c => c.querySelector('.multiple').hidden)`));
   await click(Q('.legend-btn'));
+  ok('CPU power graph', await eventually(`[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === 'CPU power')?.textContent.includes('86 W')`));
+  ok('per-core cells', await eventually(`document.querySelector('.core-row')?.querySelectorAll('.core').length === 4`));
+  ok('user and system breakdown', await eventually(`document.querySelector('.chart.stacked .multiple-head strong')?.textContent.includes('User 13% · System 6%') && document.querySelectorAll('.chart.stacked path.area').length > 0`));
+  ok('memory breakdown', await eventually(`[...document.querySelectorAll('.chart.stacked')][1].textContent.includes('In use 61% · Reclaimable cache 29%')`));
 
   // Jumping from the summary and alerts
   await js(`localStorage.removeItem('unraid-open-sections')`);
@@ -377,7 +382,7 @@ async function tests() {
   const svgRect = await js(`(() => { const r = document.querySelector('#charts svg').getBoundingClientRect(); return [r.x + r.width * 0.6, r.y + r.height * 0.5]; })()`);
   await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: svgRect[0], y: svgRect[1] });
   await wait(120);
-  ok('chart hover syncs crosshairs across all graphs without rebuilding data layer', await js(`document.querySelectorAll('#charts .chart-hover .cross').length === 6 && window.__chartDataNode === document.querySelector('#charts svg .chart-data > *')`));
+  ok('chart hover syncs crosshairs across all graphs without rebuilding data layer', await js(`document.querySelectorAll('#charts .chart-hover .cross').length === document.querySelectorAll('#charts .chart-hover').length && document.querySelectorAll('#charts .chart-hover').length > 7 && window.__chartDataNode === document.querySelector('#charts svg .chart-data > *')`));
   await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
   await click(Q('#range button[data-window="604800"]'));
   ok('7 day range', await eventually(`[...document.querySelectorAll('#charts svg text')].some(n => n.textContent === '-7d')`));

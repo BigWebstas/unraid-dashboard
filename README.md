@@ -4,7 +4,7 @@ One page showing ZUSE, CLU and TRON: array, parity history, SMART disk health, U
 CPU and memory, Docker and VMs, shares, system logs, and notifications. Supports Docker
 controls (start/stop/restart, one-click updates, bulk recovery, dead removal, live log viewer
 with AI diagnosis), VM controls, parity check controls, bulk notification dismissal with
-auto AI triage (Gemini or Claude), live 6-chart graphing with 5m/15m/1h/24h server-side
+auto AI triage (Gemini or Claude), live graphing with 5m/15m/1h/24h server-side
 history, an in-app audit log viewer, and alerting with snooze, desktop notifications, and
 AI-filtered outbound webhooks.
 PHP on IIS, talking to each server's built-in Unraid GraphQL API.
@@ -45,11 +45,13 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
 ## Graphs, Alerting & AI
 
 - **Graphs**: CPU %, Memory %, Network RX (in), Network TX (out), Hottest disk/NVMe temp (°C),
-  and CPU temp (°C) across selectable `5m`, `15m`, `1h`, and `24h` timeframes backed by
+  CPU temp (°C) and CPU power (W), plus per-thread load (latest reading only), a user/system CPU
+  split and a memory breakdown (in use vs. reclaimable cache) for each server, across selectable `5m`, `15m`, `1h`, and `24h` timeframes backed by
   `app/data/metrics-history.php`, with one-click CSV export. Initial page load and range
   switches paint immediately from server-side caches (`status-cache.php`, `metrics-history.php`),
-  slow SMART/optional scopes cache for 10 minutes (`slow-cache.php`), and CPU sensor polling
-  caches for 60 seconds (`temp-cache.php`) while disk temps come from fast array queries.
+  slow SMART/optional scopes cache for 10 minutes (`slow-cache.php`). CPU temperature and power
+  come from the CPU package readings and disk temps from fast array queries; the slow sensor query
+  runs (at most every 60 seconds, cached in `temp-cache.php`) only when either is missing.
 - **Alerts**: Aggregates offline servers, CPU/memory/array capacity thresholds, CPU temperature
   (`cpu_temp_warn/crit`, default 80/90 °C, 0 turns a level off), separate HDD
   (`disk_temp_warn/crit`) vs. SSD/NVMe (`cache_temp_warn/crit`) temp thresholds chosen by the

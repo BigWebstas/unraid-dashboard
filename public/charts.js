@@ -1,10 +1,11 @@
 'use strict';
-// Live CPU, memory, network (RX/TX) and temperature graphs backed by server-side ring buffer history.
+// Live CPU, memory, power, network (RX/TX) and temperature graphs backed by server-side ring buffer history.
 function startCharts(host, rangeHost, fetchMetrics) {
   const EVERY = 5000;
   const W = 600, H = 170, L = 62, R = 8, T = 8, B = 20;
   let windowSec = 300;
-  let samples = []; // { t, v: { key: { cpu, mem, cpu_temp, disk_temp, rx, tx } } }
+  let samples = []; // { t, v: { key: { cpu, mem, cpu_temp, disk_temp, rx, tx, power, cpu_user, cpu_sys, mem_cache } } }
+  let cores = {};   // { key: { t, load: [percent per thread] } }, latest poll only
   let names = [];   // [[key, name]] in config order, which fixes each server's color
   let liveBusy = false;
   let rangeSeq = 0;
@@ -57,6 +58,8 @@ function startCharts(host, rangeHost, fetchMetrics) {
   };
   const percent = v => v === null || v === undefined ? '–' : `${Math.round(v)}%`;
   const celsius = v => v === null || v === undefined ? '–' : `${Math.round(v)}°C`;
+  const watts = v => v === null || v === undefined ? '–' : `${v < 10 && v ? v.toFixed(1) : Math.round(v)} W`;
+  const has = v => v !== null && v !== undefined;
   const clock = t => windowSec >= 7200
     ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -71,6 +74,61 @@ function startCharts(host, rangeHost, fetchMetrics) {
 
   let charts = [];
   const syncHoverAll = () => { for (const c of charts) c.drawHover(); };
+
+  const nearest = visible => sharedCursor === null ? null : visible.reduce((a, b) => !a || Math.abs(b.t - sharedCursor) < Math.abs(a.t - sharedCursor) ? b : a, null);
+
+  // Pointer and keyboard control of the time cursor shared by every graph.
+  function bindCursor(plot, current) {
+    let moveRaf = 0;
+    let pendingClientX = null;
+    const applyPointer = clientX => {
+      const box = plot.getBoundingClientRect();
+      if (!box.width) return;
+      const px = (clientX - box.left) * W / box.width;
+      sharedCursor = current().endT - current().win * (1 - (px - L) / (W - L - R));
+      hoverOwner = plot;
+      syncHoverAll();
+    };
+    plot.addEventListener('pointermove', e => {
+      pendingClientX = e.clientX;
+      if (moveRaf) return;
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = 0;
+        if (pendingClientX !== null) applyPointer(pendingClientX);
+      });
+    });
+    plot.addEventListener('pointerdown', e => {
+      pendingClientX = e.clientX;
+      applyPointer(e.clientX);
+    });
+    const clearHover = () => {
+      pendingClientX = null;
+      if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+      if (hoverOwner === plot) {
+        sharedCursor = null;
+        hoverOwner = null;
+        syncHoverAll();
+      }
+    };
+    plot.addEventListener('pointerleave', clearHover);
+    plot.addEventListener('blur', clearHover);
+    plot.addEventListener('keydown', e => {
+      const visible = current().visible;
+      if (!visible.length || !['ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
+      e.preventDefault();
+      let i = sharedCursor === null ? visible.length : visible.findIndex(s => s.t >= sharedCursor);
+      if (i < 0) i = visible.length - 1;
+      i = Math.max(0, Math.min(visible.length - 1, i + (e.key === 'ArrowLeft' ? -1 : 1)));
+      if (e.key === 'Escape') {
+        sharedCursor = null;
+        hoverOwner = null;
+      } else {
+        sharedCursor = visible[i].t;
+        hoverOwner = plot;
+      }
+      syncHoverAll();
+    });
+  }
 
   function chart(title, value, format, fixedMax, minCeiling, thresholdLines) {
     const legend = node('ul', 'legend');
@@ -89,8 +147,6 @@ function startCharts(host, rangeHost, fetchMetrics) {
     const shownNames = () => names.map(([key, name], i) => [key, name, i]).filter(([key]) => !hidden.has(key));
     let state = { visible: [], max: fixedMax || 100, endT: Date.now(), win: windowMs(), y: () => H - B };
     let lastHoverKey = '';
-    let moveRaf = 0;
-    let pendingClientX = null;
 
     // Legend buttons are reused between redraws so keyboard focus stays put.
     function legendItem(key, name, i, last) {
@@ -198,7 +254,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
 
     function drawHover() {
       const { visible, endT, win, y } = state;
-      const s = sharedCursor === null ? null : visible.reduce((a, b) => !a || Math.abs(b.t - sharedCursor) < Math.abs(a.t - sharedCursor) ? b : a, null);
+      const s = nearest(visible);
       const isOwner = hoverOwner === plot;
       const hoverKey = s ? `${s.t}|${isOwner ? 1 : 0}|${shownNames().map(([k]) => k).join(',')}` : 'none';
       if (hoverKey === lastHoverKey) return;
@@ -252,55 +308,154 @@ function startCharts(host, rangeHost, fetchMetrics) {
         ...visible.slice(-12).reverse().map(s => node('tr', '', node('td', '', clock(s.t)), ...names.map(([k]) => node('td', 'num', format(value(s.v?.[k]))))))));
     }
 
-    const applyPointer = clientX => {
-      const box = plot.getBoundingClientRect();
-      if (!box.width) return;
-      const px = (clientX - box.left) * W / box.width;
-      sharedCursor = state.endT - state.win * (1 - (px - L) / (W - L - R));
-      hoverOwner = plot;
-      syncHoverAll();
-    };
-    plot.addEventListener('pointermove', e => {
-      pendingClientX = e.clientX;
-      if (moveRaf) return;
-      moveRaf = requestAnimationFrame(() => {
-        moveRaf = 0;
-        if (pendingClientX !== null) applyPointer(pendingClientX);
-      });
-    });
-    plot.addEventListener('pointerdown', e => {
-      pendingClientX = e.clientX;
-      applyPointer(e.clientX);
-    });
-    const clearHover = () => {
-      pendingClientX = null;
-      if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
-      if (hoverOwner === plot) {
-        sharedCursor = null;
-        hoverOwner = null;
-        syncHoverAll();
-      }
-    };
-    plot.addEventListener('pointerleave', clearHover);
-    plot.addEventListener('blur', clearHover);
-    plot.addEventListener('keydown', e => {
-      const visible = state.visible;
-      if (!visible.length || !['ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
-      e.preventDefault();
-      let i = sharedCursor === null ? visible.length : visible.findIndex(s => s.t >= sharedCursor);
-      if (i < 0) i = visible.length - 1;
-      i = Math.max(0, Math.min(visible.length - 1, i + (e.key === 'ArrowLeft' ? -1 : 1)));
-      if (e.key === 'Escape') {
-        sharedCursor = null;
-        hoverOwner = null;
-      } else {
-        sharedCursor = visible[i].t;
-        hoverOwner = plot;
-      }
-      syncHoverAll();
-    });
+    bindCursor(plot, () => state);
     details.addEventListener('toggle', () => details.open && fill(state.visible));
     return { draw, drawHover };
+  }
+
+  // Parts of a whole for each server: one small stacked-area graph per server, shades of one hue.
+  function stacked(title, parts) {
+    const legend = node('ul', 'legend', ...parts.map((p, i) => node('li', '', node('span', `key part p${i + 1}`), p.label)));
+    const body = node('div', 'multiples');
+    const table = node('div', 'scroll');
+    const details = node('details', '', node('summary', '', 'Data table'), table);
+    const status = node('p', 'muted', 'Collecting samples…');
+    host.append(node('figure', 'chart stacked', node('figcaption', '', title), legend, body, status, details));
+
+    const HH = 64, TOP = 4, BASE = HH - 4;
+    const rows = new Map();
+    let state = { visible: [], endT: Date.now(), win: windowMs() };
+    const xAt = (t, endT, win) => L + (W - L - R) * (1 - (endT - t) / win);
+    const y = v => BASE - (BASE - TOP) * Math.min(Math.max(v, 0), 100) / 100;
+    // Cumulative upper edge of every part, or null when the sample lacks this breakdown.
+    const stack = sv => {
+      if (!sv) return null;
+      let sum = 0;
+      const tops = [];
+      for (const p of parts) {
+        const v = p.value(sv);
+        if (!has(v)) return null;
+        sum += v;
+        tops.push(sum);
+      }
+      return tops;
+    };
+    const summary = sv => stack(sv) ? parts.map(p => `${p.label} ${percent(p.value(sv))}`).join(' · ') : '–';
+
+    function row(key) {
+      let r = rows.get(key);
+      if (!r) {
+        const label = node('span', ''), val = node('strong', 'num');
+        const data = svg('g', { class: 'chart-data' }), hover = svg('g', { class: 'chart-hover' });
+        const plot = svg('svg', { viewBox: `0 0 ${W} ${HH}`, role: 'img', tabindex: '0' });
+        plot.append(data, hover);
+        const box = node('div', 'multiple', node('div', 'multiple-head', label, val), node('div', 'plot', plot));
+        r = { box, label, val, plot, data, hover };
+        bindCursor(plot, () => state);
+        rows.set(key, r);
+        body.append(box);
+      }
+      return r;
+    }
+
+    function draw() {
+      const win = windowMs(), gap = gapMs(), endT = samples.length ? samples[samples.length - 1].t : Date.now();
+      const visible = samples.filter(s => endT - s.t <= win);
+      state = { visible, endT, win };
+      for (const [key, r] of rows) {
+        if (!names.some(([k]) => k === key)) { r.box.remove(); rows.delete(key); }
+      }
+      let any = false;
+      for (const [key, name] of names) {
+        const r = row(key);
+        r.box.hidden = hidden.has(key);
+        if (r.box.hidden) continue;
+        r.label.textContent = name;
+        r.plot.setAttribute('aria-label', `${title}, ${name}. Arrow keys step through samples.`);
+        const runs = [];
+        let run = null, before = 0;
+        for (const s of visible) {
+          const tops = stack(s.v?.[key]);
+          if (!tops) { run = null; continue; }
+          if (!run || s.t - before >= gap) runs.push(run = []);
+          run.push([xAt(s.t, endT, win), tops]);
+          before = s.t;
+        }
+        any ||= runs.length > 0;
+        const frag = document.createDocumentFragment();
+        for (const f of [0, 50, 100]) {
+          frag.append(svg('line', { x1: L, x2: W - R, y1: y(f), y2: y(f), class: 'grid' }));
+          if (f === 50) continue;
+          const label = svg('text', { x: L - 6, y: y(f) + 4, 'text-anchor': 'end' });
+          label.textContent = percent(f);
+          frag.append(label);
+        }
+        for (const pts of runs) {
+          // A lone sample is widened so it still shows.
+          const line = pts.length > 1 ? pts : [pts[0], [pts[0][0] + 2, pts[0][1]]];
+          parts.forEach((p, i) => {
+            const upper = line.map(([px, tops]) => `${px.toFixed(1)},${y(tops[i]).toFixed(1)}`);
+            const lower = line.map(([px, tops]) => `${px.toFixed(1)},${y(i ? tops[i - 1] : 0).toFixed(1)}`).reverse();
+            frag.append(svg('path', { d: `M${upper.join('L')}L${lower.join('L')}Z`, class: `area p${i + 1}` }));
+          });
+        }
+        r.data.replaceChildren(frag);
+      }
+      status.textContent = names.length && names.every(([k]) => hidden.has(k)) ? 'All servers are hidden. Select one in a graph legend above.' : 'Collecting samples…';
+      status.hidden = any;
+      drawHover();
+      if (details.open) fill();
+    }
+
+    function drawHover() {
+      const { visible, endT, win } = state;
+      const s = nearest(visible);
+      const latest = visible[visible.length - 1];
+      for (const [key, r] of rows) {
+        const text = summary((s || latest)?.v?.[key]);
+        r.val.textContent = s ? `${clock(s.t)} · ${text}` : text;
+        r.hover.replaceChildren();
+        if (!s) continue;
+        const cx = xAt(s.t, endT, win);
+        r.hover.append(svg('line', { x1: cx, x2: cx, y1: TOP, y2: BASE, class: hoverOwner === r.plot ? 'cross' : 'cross synced' }));
+      }
+    }
+
+    function fill() {
+      table.replaceChildren(node('table', '',
+        node('tr', '', node('th', '', 'Time'), ...names.map(([, n]) => node('th', '', n))),
+        ...state.visible.slice(-12).reverse().map(s => node('tr', '', node('td', '', clock(s.t)), ...names.map(([k]) => node('td', 'num', summary(s.v?.[k])))))));
+    }
+    details.addEventListener('toggle', () => details.open && fill());
+    return { draw, drawHover };
+  }
+
+  // Latest load of every CPU thread, one row of cells per server; darker means busier.
+  function coreMap() {
+    const body = node('div', 'cores');
+    const status = node('p', 'muted', 'Collecting samples…');
+    host.append(node('figure', 'chart core-map', node('figcaption', '', 'Per-core load (now)'), body, status));
+    function draw() {
+      // Readings older than the scheduled poll interval allows are left out rather than shown as current.
+      const newest = samples.length ? samples[samples.length - 1].t : Date.now();
+      const rows = names.filter(([key]) => !hidden.has(key) && cores[key]?.load?.length && newest - cores[key].t < 150000);
+      body.replaceChildren(...rows.map(([key, name]) => {
+        const load = cores[key].load;
+        const busiest = Math.max(...load);
+        const grid = node('div', 'core-grid', ...load.map((v, i) => {
+          const cell = node('span', 'core');
+          cell.style.setProperty('--load', `${Math.min(Math.max(v, 0), 100)}%`);
+          cell.title = `${name} thread ${i}: ${v}%`;
+          return cell;
+        }));
+        grid.setAttribute('role', 'img');
+        grid.setAttribute('aria-label', `${name} load per thread: ${load.map((v, i) => `${i}: ${v}%`).join(', ')}`);
+        return node('div', 'core-row', node('div', 'multiple-head', node('span', '', name), node('strong', 'num', `${load.length} threads · busiest ${busiest}%`)), grid);
+      }));
+      status.textContent = names.length && names.every(([k]) => hidden.has(k)) ? 'All servers are hidden. Select one in a graph legend above.' : 'Collecting samples…';
+      status.hidden = rows.length > 0;
+    }
+    return { draw, drawHover: () => {} };
   }
 
   charts = [
@@ -310,6 +465,16 @@ function startCharts(host, rangeHost, fetchMetrics) {
     chart('Network TX (out)', v => v?.tx ?? null, rate, 0, 1000),
     chart('Hottest disk temp', v => v?.disk_temp ?? null, celsius, 0, 60, diskLines),
     chart('CPU temperature', v => v?.cpu_temp ?? null, celsius, 0, 80, cpuLines),
+    chart('CPU power', v => v?.power ?? null, watts, 0, 20),
+    coreMap(),
+    stacked('CPU time: user and system', [
+      { label: 'User', value: v => v.cpu_user },
+      { label: 'System', value: v => v.cpu_sys },
+    ]),
+    stacked('Memory breakdown', [
+      { label: 'In use', value: v => v.mem },
+      { label: 'Reclaimable cache', value: v => v.mem_cache },
+    ]),
   ];
 
   function redraw(force = false) {
@@ -383,6 +548,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
       if (seq !== rangeSeq) return;
       if (Array.isArray(data.names) && data.names.length) names = data.names;
       samples = Array.isArray(data.samples) ? data.samples : [];
+      cores = data.cores || {};
       redraw(true);
     } catch {
       // Fall back to next live poll.
@@ -406,6 +572,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
       const incoming = Array.isArray(data.samples) ? data.samples : [];
       if (lastT) mergeSamples(incoming, data.now);
       else samples = incoming;
+      cores = data.cores || {};
       lastLiveAt = Date.now();
       redraw(force);
     } catch {
@@ -440,14 +607,14 @@ function startCharts(host, rangeHost, fetchMetrics) {
       const win = windowMs();
       const endT = samples.length ? samples[samples.length - 1].t : Date.now();
       const visible = samples.filter(s => endT - s.t <= win);
-      const rows = ['timestamp,server,cpu_pct,mem_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c'];
+      const rows = ['timestamp,server,cpu_pct,mem_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c,cpu_power_w,cpu_user_pct,cpu_system_pct,mem_cache_pct'];
       const esc = v => (v === null || v === undefined ? '' : String(v));
       for (const s of visible) {
         const iso = new Date(s.t).toISOString();
         for (const [k, name] of names) {
           const v = s.v?.[k];
           if (!v) continue;
-          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp)].join(','));
+          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp), esc(v.power), esc(v.cpu_user), esc(v.cpu_sys), esc(v.mem_cache)].join(','));
         }
       }
       return { csv: rows.join('\n') + '\n', label: windowSec > 86400 ? `${Math.round(windowSec / 86400)}d` : windowSec >= 3600 ? `${Math.round(windowSec / 3600)}h` : `${Math.round(windowSec / 60)}m`, count: rows.length - 1 };

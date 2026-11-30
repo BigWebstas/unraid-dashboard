@@ -344,6 +344,13 @@ check "cpu temp critical" "$(cputemp 91 80 90)" "cpu_temp:crit"
 [[ -z "$(cputemp 95 0 0)" ]] && echo "ok   cpu temp alerts can be turned off" || { echo "FAIL disabled cpu temp alerted"; fails=1; }
 ssd() { UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $d=["name"=>"d","status"=>"DISK_OK","temp"=>50,"numErrors"=>0,"rotational"=>false]; echo count(evaluate_alerts([["key"=>"a","name"=>"A","reachable"=>true,"sections"=>["array"=>["state"=>"STARTED","disks"=>[$d]]]]],alert_config()));'; }
 [[ "$(ssd)" == 0 ]] && echo "ok   array SSD uses SSD limit" || { echo "FAIL array SSD judged as HDD"; fails=1; }
+check "metrics cpu power" "$M2" '"power":85.7'
+check "metrics user and system split" "$M2" '"cpu_user":12.5,"cpu_sys":6.3'
+check "metrics reclaimable cache" "$M2" '"mem_cache":28.8'
+check "latest per-core load" "$M2" '"load":[10,20,30,40]'
+check "per-core load kept out of history" "$(php -r '$d=json_decode(substr(file_get_contents($argv[1]),14),true); echo str_contains(json_encode([$d["samples"],$d["coarse"]]),"load") ? "leaked" : "clean";' "$T/data/metrics-history.php")" clean
+pure() { php -r 'require "app/lib.php"; require "app/unraid.php"; echo json_encode(eval($argv[1]));' "$1"; }
+check "missing package data is blank" "$(pure 'return [cpu_packages(null), cpu_packages(["totalPower"=>0,"temp"=>[]]), cpu_cores([]), mem_cache_percent(["total"=>1])];')" '[{"power":null,"temp":null},{"power":null,"temp":null},{"load":[],"user":null,"system":null},null]'
 check "uplinks only" "$M2" '"rx":2000,"tx":1000'
 check "history samples returned" "$M2" '"samples":[{'
 check "history file guarded" "$(head -1 "$T/data/metrics-history.php")" '<?php exit; ?>'

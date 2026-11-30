@@ -278,10 +278,12 @@ if (str_starts_with($q, 'mutation')) {
 }
 $disk = fn($n, $t, $e = 0, $spins = true) => ['name' => $n, 'status' => 'DISK_OK', 'temp' => $t, 'numErrors' => $e, 'fsSize' => 8000000000, 'fsUsed' => 6100000000, 'rotational' => $spins];
 $data = match (true) {
+    str_contains($q, 'packages') => ['info' => ['cpu' => ['packages' => ['totalPower' => 85.7, 'temp' => [57, 68.5]]]]],
     str_contains($q, 'info {') => ['info' => ['os' => ['uptime' => '2026-01-01T00:00:00Z'], 'versions' => ['core' => ['unraid' => '7.3.4']]]],
     str_contains($q, 'metrics') => ['metrics' => [
-        'cpu'         => ['percentTotal' => 23.4],
-        'memory'      => ['percentTotal' => 61.2, 'total' => 1, 'available' => 1],
+        'cpu'         => ['percentTotal' => 23.4, 'cpus' => array_map(fn($l) => ['percentTotal' => $l, 'percentUser' => $l / 2,
+            'percentSystem' => $l / 4, 'percentNice' => 0, 'percentIrq' => 0], [10, 20, 30, 40])],
+        'memory'      => ['percentTotal' => 61.2, 'total' => 1000, 'available' => 388, 'free' => 100],
         'temperature' => ['sensors' => [
             ['type' => 'CPU_PACKAGE', 'current' => ['value' => 68.5, 'unit' => 'CELSIUS']],
             ['type' => 'DISK', 'current' => ['value' => 41, 'unit' => 'CELSIUS']],
