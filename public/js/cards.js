@@ -1,10 +1,20 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.11.0';
-import { rowMenu } from './ui.js?v=1.11.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.11.1';
+import { rowMenu } from './ui.js?v=1.11.1';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
 const fill = (ctx, s, pct) => usage(pct, ctx.getThresholds(s.key).array_warn ?? 85, ctx.getThresholds(s.key).array_crit ?? 95);
+
+const failedRun = h => (h.errors || 0) > 0 || h.status === 'FAILED';
+
+// Failed runs that still matter: the latest completed check and anything after it. A completed
+// check since then supersedes older results, which stay marked in the table.
+export function currentParityProblems(history) {
+  const newest = [...history].sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
+  const done = newest.findIndex(h => h.status === 'COMPLETED');
+  return (done < 0 ? newest : newest.slice(0, done + 1)).filter(failedRun);
+}
 
 function parityControls(s, a, ctx) {
   const p = a.parityCheckStatus || {};
@@ -80,10 +90,10 @@ function arrayCard(s, a, parityHistory, ctx) {
   }
 
   const history = Array.isArray(parityHistory) ? parityHistory : [];
-  const failedRun = h => (h.errors || 0) > 0 || h.status === 'FAILED';
-  const runs = only ? history.filter(failedRun) : history;
+  const problems = currentParityProblems(history);
+  const runs = only ? problems : history;
   if (runs.length) {
-    out.push(sec(ctx, s, 'parity-hist', 'Parity history', `${history.length} runs`, history.some(failedRun),
+    out.push(sec(ctx, s, 'parity-hist', 'Parity history', `${history.length} runs`, problems.length > 0,
       table(['Date', 'Status', 'Duration', 'Speed', 'Errors'], runs.slice(0, 10).map(h => ({
         key: String(h.date), bad: failedRun(h),
         cells: [h.date ? new Date(h.date).toLocaleDateString() : '–', String(h.status || '–').toLowerCase(), durationText(h.duration), speedText(h.speed), String(h.errors ?? 0)],

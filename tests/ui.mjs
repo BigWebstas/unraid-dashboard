@@ -272,6 +272,21 @@ async function tests() {
   ok('hidden server leaves the container and interface lists', await js(`!document.querySelector('.container-row') && !document.querySelector('.chart.interfaces').textContent.includes('MOCKbr0')`));
   await click(Q('.legend-btn'));
 
+  const parityHist = `[...document.querySelectorAll('details')].find(d => d.querySelector('summary')?.textContent.startsWith('Parity history'))`;
+  ok('old parity errors do not flag the section', await eventually(`(() => { const d = ${parityHist}; return !d.querySelector('summary .badge.bad') && d.querySelectorAll('tr.bad').length === 1; })()`));
+  const parityRule = await js(`import('./js/cards.js?v=1.11.1').then(m => {
+    const run = (day, status, errors = 0) => ({ date: '2026-01-' + day + 'T00:00:00Z', status, errors });
+    const count = h => m.currentParityProblems(h).length;
+    return [
+      count([run('03', 'COMPLETED'), run('02', 'CANCELLED', 358), run('01', 'COMPLETED', 40)]),
+      count([run('01', 'COMPLETED'), run('02', 'COMPLETED', 40)]),
+      count([run('03', 'CANCELLED', 5), run('02', 'COMPLETED'), run('01', 'FAILED')]),
+      count([run('02', 'CANCELLED'), run('01', 'FAILED')]),
+      count([]),
+    ].join();
+  })`);
+  ok('parity problems since the last completed check', parityRule === '0,1,1,1,0', parityRule);
+
   // Jumping from the summary and alerts
   await js(`localStorage.removeItem('unraid-open-sections')`);
   await load();

@@ -298,6 +298,8 @@ $data = match (true) {
         'parityCheckStatus' => ['status' => 'COMPLETED', 'date' => '2026-11-01T08:00:00Z', 'errors' => 0, 'progress' => 100, 'running' => false, 'paused' => false, 'speed' => '0', 'correcting' => false]]],
     str_contains($q, 'parityHistory') => ['parityHistory' => [
         ['date' => gmdate('Y-m-d\TH:i:s.000\Z', time() - 10 * 86400), 'duration' => 35441, 'speed' => '112885838', 'status' => 'COMPLETED', 'errors' => 0],
+        // An old bad result that a clean check has since replaced.
+        ['date' => gmdate('Y-m-d\TH:i:s.000\Z', time() - 200 * 86400), 'duration' => 40827, 'speed' => '97993656', 'status' => 'COMPLETED', 'errors' => 40],
     ]],
     str_contains($q, 'upsDevices') => ['upsDevices' => [
         ['id' => 'ups1', 'name' => 'APC', 'model' => 'Smart-UPS', 'status' => 'ONBATT',

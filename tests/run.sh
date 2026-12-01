@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 T=$(mktemp -d)
-trap 'kill $M $W $S 2>/dev/null || true; rm -rf "$T"' EXIT
+trap 'kill $M $W $WSMOCK 2>/dev/null || true; rm -rf "$T"' EXIT
 SECRET=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
 HASH=$(php -r 'echo password_hash("correct horse battery", PASSWORD_BCRYPT);')
 cat >"$T/config.php" <<EOF
@@ -43,7 +43,7 @@ mkdir -p "$T/data"
 printf '<?php exit; ?>\n{"servers":{"a":{"SER-LOST":{"unknown_since":%d}}}}' "$(($(date +%s) - 3600))" >"$T/data/smart-state.php"
 MOCK_WEBHOOK_LOG="$T/webhooks.log" MOCK_CORTEX_STATE="$T/cortex.json" php -S 127.0.0.1:8791 tests/mock_unraid.php >"$T/mock.log" 2>&1 & M=$!
 UNRAID_DASH_CONFIG="$T/config.php" php -S 127.0.0.1:8790 -t public >"$T/web.log" 2>&1 & W=$!
-php tests/mock_ws.php 8793 >"$T/ws.log" 2>&1 & S=$!
+php tests/mock_ws.php 8793 >"$T/ws.log" 2>&1 & WSMOCK=$!
 sleep 1
 U=http://127.0.0.1:8790
 fails=0
