@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 T=$(mktemp -d)
-trap 'kill $M $W 2>/dev/null || true; rm -rf "$T"' EXIT
+trap 'kill $M $W $S 2>/dev/null || true; rm -rf "$T"' EXIT
 SECRET=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
 HASH=$(php -r 'echo password_hash("correct horse battery", PASSWORD_BCRYPT);')
 cat >"$T/config.php" <<EOF
@@ -33,7 +33,7 @@ cat >"$T/config.php" <<EOF
     'summary'=>['token'=>'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'],
     'cortex'=>['url'=>'http://127.0.0.1:8791','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
     'servers'=>[
-        'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
+        'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','ws_url'=>'http://127.0.0.1:8793','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
         'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],
               'alerts'=>['cpu_temp_warn'=>99,'disk_temp_warn'=>50,'webhooks'=>1]],
     ],
@@ -43,6 +43,7 @@ mkdir -p "$T/data"
 printf '<?php exit; ?>\n{"servers":{"a":{"SER-LOST":{"unknown_since":%d}}}}' "$(($(date +%s) - 3600))" >"$T/data/smart-state.php"
 MOCK_WEBHOOK_LOG="$T/webhooks.log" MOCK_CORTEX_STATE="$T/cortex.json" php -S 127.0.0.1:8791 tests/mock_unraid.php >"$T/mock.log" 2>&1 & M=$!
 UNRAID_DASH_CONFIG="$T/config.php" php -S 127.0.0.1:8790 -t public >"$T/web.log" 2>&1 & W=$!
+php tests/mock_ws.php 8793 >"$T/ws.log" 2>&1 & S=$!
 sleep 1
 U=http://127.0.0.1:8790
 fails=0
@@ -352,6 +353,27 @@ check "per-core load kept out of history" "$(php -r '$d=json_decode(substr(file_
 pure() { php -r 'require "app/lib.php"; require "app/unraid.php"; echo json_encode(eval($argv[1]));' "$1"; }
 check "missing package data is blank" "$(pure 'return [cpu_packages(null), cpu_packages(["totalPower"=>0,"temp"=>[]]), cpu_cores([]), mem_cache_percent(["total"=>1])];')" '[{"power":null,"temp":null},{"power":null,"temp":null},{"load":[],"user":null,"system":null},null]'
 check "uplinks only" "$M2" '"rx":2000,"tx":1000'
+check "link use is the busiest uplink" "$M2" '"link_util":4.25'
+check "interface health listed" "$M2" '{"name":"br0.3","state":"up","util":0.5,"drops":1234,"errors":3}'
+sed "s#$T/data#$T/netdata#" "$T/config.php" >"$T/net.php"
+NET=$(UNRAID_DASH_CONFIG="$T/net.php" php -r 'require "app/lib.php"; require "app/unraid.php"; with_data_file("metrics-history.php",[],function(array &$h){$h["prev_net"]["a"]=["rx"=>0,"tx"=>0,"drops"=>1868,"errors"=>100,"at"=>(time()-60)*1000];}); $v=record_and_fetch_metrics(config()["servers"],300)["samples"][0]["v"]["a"]; echo (abs($v["net_drops"]-600)<30?"rate":$v["net_drops"]), "|", json_encode($v["net_errors"]);')
+check "dropped packets per minute, reset counter blank" "$NET" 'rate|null'
+check "missing counters are blank" "$(pure 'return [net_counter([["receiveDropped"=>1]],["receiveDropped","transmitDropped"]), net_counter([],["receiveDropped"])];')" '[null,null]'
+
+CT=$(c "$U/api.php?view=containers&window=3600")
+check "container stats collected" "$CT" '{"name":"cortex","cpu":12.5,"mem":180669645,'
+check "container stats latest reading wins" "$CT" '{"name":"plex","cpu":250.75,"mem":2684354560,'
+check "container network and disk totals" "$CT" '"rx":1500000,"tx":20000,"read":2000000000,"write":0'
+check "container history sent" "$CT" '"series":{'
+[[ "$CT" != *unknown* && "$CT" != *'"key":"b"'* ]] && echo "ok   unknown ids and unreachable servers left out" || { echo "FAIL unexpected container data: ${CT:0:300}"; fails=1; }
+check "container history guarded" "$(head -1 "$T/data/containers-history.php")" '<?php exit; ?>'
+BEFORE=$(cat "$T/data/containers-history.php")
+c "$U/api.php?view=containers&window=3600" >/dev/null
+[[ "$BEFORE" == "$(cat "$T/data/containers-history.php")" ]] && echo "ok   fresh container stats are not collected again" || { echo "FAIL collected twice"; fails=1; }
+check "containers need login" "$(curl -s "$U/api.php?view=containers")" "Signed out"
+ct() { php -r 'require "app/lib.php"; require "app/containers.php"; echo json_encode(eval($argv[1]));' "$1"; }
+check "container sizes parsed" "$(ct 'return [size_bytes("0B"), size_bytes("153kB"), size_bytes("1.5GiB"), size_bytes("--"), stats_container_id("srv:\x1b[2Jabc123")];')" '[0,153000,1610612736,null,"abc123"]'
+check "container history averaged and pruned" "$(ct '$h=[]; $r=fn($c)=>["a"=>["x"=>["cpu"=>$c,"mem"=>100]]]; $t=300000*1000000; foreach([[$t-90000000,50],[$t,10],[$t+60000,30]] as [$at,$c]) store_container_stats($h,$r($c),$at); return [count($h["fine"]), count($h["coarse"]), $h["coarse"][0]["v"]["a"]["x"]];')" '[2,1,[20,100,2]]'
 check "history samples returned" "$M2" '"samples":[{'
 check "history file guarded" "$(head -1 "$T/data/metrics-history.php")" '<?php exit; ?>'
 check "slow cache guarded" "$(head -1 "$T/data/slow-cache.php")" '<?php exit; ?>'
@@ -368,6 +390,7 @@ check "metrics 24h window" "$M24" '"samples":[{'
 check "ai webhook filter suppresses noise" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/alerts.php"; $a=[["id"=>"a:unraid_warning","server"=>"a","kind"=>"unraid_warning","severity"=>"warn","detail"=>"x"]]; $st=[["key"=>"a","sections"=>["notifications"=>["list"=>[["id"=>"1","ai"=>["priority"=>"noise","summary"=>"routine"]]]]]]]; echo count(filter_alerts_for_webhooks($a,$st,["ai_filter_webhooks"=>true]));')" "0"
 POLL_OUT=$(UNRAID_DASH_CONFIG="$T/config.php" php tools/poll.php)
 check "cli poll script" "$POLL_OUT" "metrics="
+check "cli poll collects containers" "$POLL_OUT" "containers="
 check "cli poll auto ai triage" "$POLL_OUT" "ai_analyzed="
 
 check "dismiss" "$(act "$TOKEN" n:1 dismiss)" "Notification dismissed"

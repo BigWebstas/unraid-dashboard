@@ -107,6 +107,8 @@ return [
     // One API key per server (Unraid: Settings > Management Access > API Keys).
     // 'protected' containers and 'protected_vms' can be viewed but never controlled from the page.
     // A server may override any threshold above for itself, e.g. 'alerts' => ['cpu_temp_warn' => 85].
+    // Container statistics use a websocket at the same address; 'ws_url' overrides it if a proxy
+    // serves websockets somewhere else.
     'servers' => [
         'zuse' => ['name' => 'ZUSE', 'url' => 'http://192.168.1.140', 'api_key' => '', 'protected' => ['cortex'], 'protected_vms' => []],
         'clu'  => ['name' => 'CLU',  'url' => 'http://192.168.1.186', 'api_key' => '', 'protected' => [], 'protected_vms' => []],

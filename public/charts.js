@@ -1,11 +1,15 @@
 'use strict';
-// Live CPU, memory, power, network (RX/TX) and temperature graphs backed by server-side ring buffer history.
-function startCharts(host, rangeHost, fetchMetrics) {
+// Live CPU, memory, power, network, temperature and container graphs backed by server-side history.
+function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
   const EVERY = 5000;
+  const CONTAINERS_EVERY = 30000;
+  const TOP = 8;
   const W = 600, H = 170, L = 62, R = 8, T = 8, B = 20;
   let windowSec = 300;
-  let samples = []; // { t, v: { key: { cpu, mem, cpu_temp, disk_temp, rx, tx, power, cpu_user, cpu_sys, mem_cache } } }
+  let samples = []; // { t, v: { key: { cpu, mem, cpu_temp, disk_temp, rx, tx, power, cpu_user, cpu_sys, mem_cache, net_drops, net_errors, link_util } } }
   let cores = {};   // { key: { t, load: [percent per thread] } }, latest poll only
+  let ifaces = {};  // { key: { t, list: [{ name, state, util, drops, errors }] } }, latest poll only
+  let containers = null; // latest answer of the containers view
   let names = [];   // [[key, name]] in config order, which fixes each server's color
   let liveBusy = false;
   let rangeSeq = 0;
@@ -60,6 +64,17 @@ function startCharts(host, rangeHost, fetchMetrics) {
   const celsius = v => v === null || v === undefined ? '–' : `${Math.round(v)}°C`;
   const watts = v => v === null || v === undefined ? '–' : `${v < 10 && v ? v.toFixed(1) : Math.round(v)} W`;
   const has = v => v !== null && v !== undefined;
+  const perMinute = v => has(v) ? `${v < 10 && v % 1 ? v.toFixed(1) : Math.round(v).toLocaleString()}/min` : '–';
+  const count = v => has(v) ? Math.round(v).toLocaleString() : '–';
+  const share = v => has(v) ? `${v < 10 && v ? v.toFixed(v < 0.1 ? 2 : 1) : Math.round(v)}%` : '–';
+  const bytes = v => {
+    if (!has(v)) return '–';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
+    return `${v.toFixed(v < 10 && i ? 1 : 0)} ${units[i]}`;
+  };
+  const hiddenAll = () => names.length && names.every(([k]) => hidden.has(k));
   const clock = t => windowSec >= 7200
     ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -458,6 +473,121 @@ function startCharts(host, rangeHost, fetchMetrics) {
     return { draw, drawHover: () => {} };
   }
 
+  // Current state of each uplink, with the error counters accumulated since the server started.
+  function interfaceTable() {
+    const body = node('div', 'scroll');
+    const status = node('p', 'muted', 'Collecting samples…');
+    host.append(node('figure', 'chart interfaces', node('figcaption', '', 'Network interfaces (now)'), body, status));
+    function draw() {
+      const newest = samples.length ? samples[samples.length - 1].t : Date.now();
+      const rows = names.flatMap(([key, name], i) => hidden.has(key) || !ifaces[key] || newest - ifaces[key].t >= 150000 ? []
+        : ifaces[key].list.map(f => node('tr', '', node('td', '', node('span', `key s${i % 6 + 1}`), name), node('td', '', f.name), node('td', '', f.state || '–'),
+          node('td', 'num', share(f.util)), node('td', 'num', count(f.drops)), node('td', 'num', count(f.errors)))));
+      body.replaceChildren(...(rows.length ? [node('table', '',
+        node('tr', '', ...['Server', 'Interface', 'State', 'Use', 'Dropped', 'Errors'].map(h => node('th', '', h))), ...rows)] : []));
+      status.textContent = hiddenAll() ? 'All servers are hidden. Select one in a graph legend above.' : 'Collecting samples…';
+      status.hidden = rows.length > 0;
+    }
+    return { draw, drawHover: () => {} };
+  }
+
+  // The busiest containers of each server: a current value beside its recent history.
+  function containerCard() {
+    const measures = [
+      { id: 'cpu', label: 'CPU', column: 1, format: share },
+      { id: 'mem', label: 'Memory', column: 2, format: bytes },
+    ];
+    let measure = measures[0];
+    try { measure = measures.find(m => m.id === localStorage.getItem('unraid-container-measure')) || measure; } catch { /* ignore */ }
+    const buttons = measures.map(m => {
+      const b = node('button', 'small', m.label);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        measure = m;
+        try { localStorage.setItem('unraid-container-measure', m.id); } catch { /* ignore */ }
+        draw();
+      });
+      return [b, m];
+    });
+    const toggle = node('div', 'measure', ...buttons.map(([b]) => b));
+    toggle.setAttribute('role', 'group');
+    toggle.setAttribute('aria-label', 'Rank containers by');
+    const note = node('p', 'muted');
+    const body = node('div', 'container-groups');
+    const table = node('div', 'scroll');
+    const details = node('details', '', node('summary', '', 'All running containers'), table);
+    const status = node('p', 'muted', 'Collecting samples…');
+    host.append(node('figure', 'chart containers', node('figcaption', '', 'Top containers'), toggle, note, body, status, details));
+
+    const SW = 200, SH = 22;
+    // History line for one container; the pointer reads out the value at that time.
+    function spark(points, from, to, max, series, readout, latest) {
+      const plot = svg('svg', { viewBox: `0 0 ${SW} ${SH}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+      const x = t => SW * Math.min(Math.max((t - from) / (to - from || 1), 0), 1);
+      const y = v => SH - 2 - (SH - 4) * Math.min(v / max, 1);
+      const gap = to - from > 3600000 ? 900000 : 180000;
+      let d = '', before = 0;
+      for (const p of points) {
+        const v = p[measure.column];
+        if (!has(v)) { before = 0; continue; }
+        const joined = before && p[0] - before < gap;
+        // A lone reading is drawn as a short dash so it still shows.
+        d += `${joined ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(v).toFixed(1)}${joined ? '' : 'h0.1'}`;
+        before = p[0];
+      }
+      if (d) plot.append(svg('path', { d, class: `line ${series}`, 'vector-effect': 'non-scaling-stroke' }));
+      plot.addEventListener('pointermove', e => {
+        const box = plot.getBoundingClientRect();
+        if (!box.width || !points.length) return;
+        const t = from + (to - from) * (e.clientX - box.left) / box.width;
+        const p = points.reduce((a, b) => Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a);
+        readout.textContent = `${clock(p[0])} · ${measure.format(p[measure.column])}`;
+      });
+      plot.addEventListener('pointerleave', () => { readout.textContent = latest; });
+      return plot;
+    }
+
+    function draw() {
+      for (const [b, m] of buttons) b.setAttribute('aria-pressed', String(m === measure));
+      const span = containers?.window || Math.min(Math.max(windowSec, 300), 86400);
+      note.textContent = `${measure.id === 'cpu' ? 'CPU is a share of one thread, so it can pass 100%.' : 'Memory in use by each container.'} History covers the last ${span >= 3600 ? `${Math.round(span / 3600)}h` : `${Math.round(span / 60)}m`}; lines share one scale per server.`;
+      const groups = (containers?.servers || []).filter(s => !hidden.has(s.key));
+      body.replaceChildren(...groups.map(s => {
+        const i = Math.max(0, names.findIndex(([k]) => k === s.key));
+        const top = [...s.list].sort((a, b) => (b[measure.id] ?? 0) - (a[measure.id] ?? 0)).slice(0, TOP);
+        const series = top.map(c => s.series[c.name] || []);
+        const max = Math.max(measure.id === 'cpu' ? 1 : 1e6, ...top.map(c => c[measure.id] ?? 0), ...series.flatMap(p => p.map(q => q[measure.column] ?? 0)));
+        const rows = top.map((c, n) => {
+          const latest = measure.format(c[measure.id]);
+          const value = node('strong', 'num', latest);
+          const label = node('span', 'container-name', c.name);
+          const row = node('div', 'container-row', label,
+            spark(series[n], containers.now - span * 1000, containers.now, max, `s${i % 6 + 1}`, value, latest), value);
+          row.title = `${c.name}: CPU ${share(c.cpu)}, memory ${bytes(c.mem)} (${share(c.mem_pct)}), network ${bytes(c.rx)} in / ${bytes(c.tx)} out`;
+          return row;
+        });
+        return node('div', 'container-group', node('div', 'multiple-head', node('span', '', node('span', `key s${i % 6 + 1}`), s.name),
+          node('strong', 'num', `${s.list.length} running · scale ${measure.format(max)}`)), ...rows);
+      }));
+      status.textContent = hiddenAll() ? 'All servers are hidden. Select one in a graph legend above.' : containers ? 'No container readings yet.' : 'Collecting samples…';
+      status.hidden = groups.length > 0;
+      if (details.open) fill();
+    }
+
+    function fill() {
+      const all = (containers?.servers || []).filter(s => !hidden.has(s.key))
+        .flatMap(s => s.list.map(c => ({ ...c, server: s.name })))
+        .sort((a, b) => (b[measure.id] ?? 0) - (a[measure.id] ?? 0));
+      table.replaceChildren(node('table', '',
+        node('tr', '', ...['Server', 'Container', 'CPU', 'Memory', 'Net in', 'Net out', 'Disk read', 'Disk written'].map(h => node('th', '', h))),
+        ...all.map(c => node('tr', '', node('td', '', c.server), node('td', '', c.name), node('td', 'num', share(c.cpu)),
+          ...[c.mem, c.rx, c.tx, c.read, c.write].map(v => node('td', 'num', bytes(v)))))));
+    }
+    details.addEventListener('toggle', () => details.open && fill());
+    return { draw, drawHover: () => {} };
+  }
+
+  let containerChart = null;
   charts = [
     chart('CPU usage', v => v?.cpu ?? null, percent, 100),
     chart('Memory usage', v => v?.mem ?? null, percent, 100),
@@ -466,6 +596,10 @@ function startCharts(host, rangeHost, fetchMetrics) {
     chart('Hottest disk temp', v => v?.disk_temp ?? null, celsius, 0, 60, diskLines),
     chart('CPU temperature', v => v?.cpu_temp ?? null, celsius, 0, 80, cpuLines),
     chart('CPU power', v => v?.power ?? null, watts, 0, 20),
+    chart('Dropped packets', v => v?.net_drops ?? null, perMinute, 0, 10),
+    chart('Network errors', v => v?.net_errors ?? null, perMinute, 0, 10),
+    chart('Busiest link use', v => v?.link_util ?? null, share, 0, 1),
+    interfaceTable(),
     coreMap(),
     stacked('CPU time: user and system', [
       { label: 'User', value: v => v.cpu_user },
@@ -475,6 +609,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
       { label: 'In use', value: v => v.mem },
       { label: 'Reclaimable cache', value: v => v.mem_cache },
     ]),
+    containerChart = containerCard(),
   ];
 
   function redraw(force = false) {
@@ -522,6 +657,9 @@ function startCharts(host, rangeHost, fetchMetrics) {
       }
       syncRangeThumb();
       loadRange();
+      containers = null;
+      containerChart.draw();
+      loadContainers(true);
     });
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => syncRangeThumb()).observe(rangeHost);
@@ -549,6 +687,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
       if (Array.isArray(data.names) && data.names.length) names = data.names;
       samples = Array.isArray(data.samples) ? data.samples : [];
       cores = data.cores || {};
+      ifaces = data.ifaces || {};
       redraw(true);
     } catch {
       // Fall back to next live poll.
@@ -573,6 +712,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
       if (lastT) mergeSamples(incoming, data.now);
       else samples = incoming;
       cores = data.cores || {};
+      ifaces = data.ifaces || {};
       lastLiveAt = Date.now();
       redraw(force);
     } catch {
@@ -582,7 +722,29 @@ function startCharts(host, rangeHost, fetchMetrics) {
     }
   }
 
+  // Container readings come from their own request, since collecting them takes a few seconds.
+  let containerSeq = 0;
+  let containersBusy = false;
+  async function loadContainers(force, cached) {
+    if (!fetchContainers || (!force && (containersBusy || document.hidden || !chartsVisible))) return;
+    const seq = ++containerSeq;
+    containersBusy = true;
+    try {
+      const data = await fetchContainers(`window=${windowSec}${cached ? '&cached=1' : ''}`);
+      if (seq !== containerSeq) return;
+      containers = data;
+      if (chartsVisible) containerChart.draw();
+      else dirty = true;
+    } catch {
+      // The next poll tries again.
+    } finally {
+      if (seq === containerSeq) containersBusy = false;
+    }
+  }
+
   redraw(true);
+  loadContainers(true, true).then(() => loadContainers(false));
+  setInterval(() => loadContainers(false), CONTAINERS_EVERY);
   // Instant initial paint from server-side metrics-history.php, followed by live 5s updates.
   loadRange().then(() => pollLive(true));
   setInterval(() => pollLive(false), EVERY);
@@ -595,6 +757,7 @@ function startCharts(host, rangeHost, fetchMetrics) {
         requestAnimationFrame(syncRangeThumb);
         if (dirty) redraw(true);
         if (wasHidden && Date.now() - lastLiveAt > EVERY) pollLive(false);
+        if (wasHidden) loadContainers(false);
       }
     },
     setThresholds(t, byServer = {}) {
@@ -607,14 +770,14 @@ function startCharts(host, rangeHost, fetchMetrics) {
       const win = windowMs();
       const endT = samples.length ? samples[samples.length - 1].t : Date.now();
       const visible = samples.filter(s => endT - s.t <= win);
-      const rows = ['timestamp,server,cpu_pct,mem_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c,cpu_power_w,cpu_user_pct,cpu_system_pct,mem_cache_pct'];
+      const rows = ['timestamp,server,cpu_pct,mem_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c,cpu_power_w,cpu_user_pct,cpu_system_pct,mem_cache_pct,net_drops_per_min,net_errors_per_min,link_use_pct'];
       const esc = v => (v === null || v === undefined ? '' : String(v));
       for (const s of visible) {
         const iso = new Date(s.t).toISOString();
         for (const [k, name] of names) {
           const v = s.v?.[k];
           if (!v) continue;
-          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp), esc(v.power), esc(v.cpu_user), esc(v.cpu_sys), esc(v.mem_cache)].join(','));
+          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp), esc(v.power), esc(v.cpu_user), esc(v.cpu_sys), esc(v.mem_cache), esc(v.net_drops), esc(v.net_errors), esc(v.link_util)].join(','));
         }
       }
       return { csv: rows.join('\n') + '\n', label: windowSec > 86400 ? `${Math.round(windowSec / 86400)}d` : windowSec >= 3600 ? `${Math.round(windowSec / 3600)}h` : `${Math.round(windowSec / 60)}m`, count: rows.length - 1 };

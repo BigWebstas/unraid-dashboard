@@ -46,12 +46,19 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
 
 - **Graphs**: CPU %, Memory %, Network RX (in), Network TX (out), Hottest disk/NVMe temp (°C),
   CPU temp (°C) and CPU power (W), plus per-thread load (latest reading only), a user/system CPU
-  split and a memory breakdown (in use vs. reclaimable cache) for each server, across selectable `5m`, `15m`, `1h`, and `24h` timeframes backed by
+  split and a memory breakdown (in use vs. reclaimable cache) for each server, network health
+  (dropped and errored packets per minute, busiest uplink use, and a table of uplinks with their
+  lifetime counters), across selectable `5m`, `15m`, `1h`, and `24h` timeframes backed by
   `app/data/metrics-history.php`, with one-click CSV export. Initial page load and range
   switches paint immediately from server-side caches (`status-cache.php`, `metrics-history.php`),
   slow SMART/optional scopes cache for 10 minutes (`slow-cache.php`). CPU temperature and power
   come from the CPU package readings and disk temps from fast array queries; the slow sensor query
   runs (at most every 60 seconds, cached in `temp-cache.php`) only when either is missing.
+- **Containers**: the eight busiest containers per server by CPU or memory, each with its recent
+  history, and a table of every running container with network and disk totals. CPU is a share of
+  one thread, so it can pass 100%. Readings are collected at most every 50 seconds over the API's
+  websocket subscription and kept for 24 hours (`containers-history.php`), so longer ranges show
+  the last 24 hours. The dashboard host needs websocket access to each server.
 - **Alerts**: Aggregates offline servers, CPU/memory/array capacity thresholds, CPU temperature
   (`cpu_temp_warn/crit`, default 80/90 °C, 0 turns a level off), separate HDD
   (`disk_temp_warn/crit`) vs. SSD/NVMe (`cache_temp_warn/crit`) temp thresholds chosen by the

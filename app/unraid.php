@@ -173,11 +173,39 @@ function mem_cache_percent(?array $m): ?float
     return round(max(0.0, (float) $m['available'] - (float) $m['free']) / $total * 100, 1);
 }
 
+/** Sum of the given counters over the interfaces; null unless every one of them is reported. */
+function net_counter(array $net, array $fields): ?float
+{
+    $sum = 0.0;
+    foreach ($net as $n) {
+        foreach ($fields as $f) {
+            if (!is_numeric($n[$f] ?? null)) {
+                return null;
+            }
+            $sum += (float) $n[$f];
+        }
+    }
+    return $net ? $sum : null;
+}
+
+/** State and lifetime error counters of each uplink, for the interface table. */
+function interface_health(array $net): array
+{
+    return array_map(fn($n) => [
+        'name'   => $n['name'],
+        'state'  => $n['operstate'] ?? null,
+        'util'   => is_numeric($n['utilizationPercent'] ?? null) ? round((float) $n['utilizationPercent'], 2) : null,
+        'drops'  => net_counter([$n], ['receiveDropped', 'transmitDropped']),
+        'errors' => net_counter([$n], ['receiveErrors', 'transmitErrors']),
+    ], array_values($net));
+}
+
 /** CPU, memory, power, temperatures and uplink network counters. */
 function metrics_all(array $servers, bool $refreshCpuTemp = false): array
 {
     $fastQuery = '{ metrics { cpu { percentTotal cpus { percentTotal percentUser percentSystem percentNice percentIrq } }
-        memory { percentTotal total available free } network { name bytesReceived bytesSent lastUpdated } } }';
+        memory { percentTotal total available free } network { name operstate bytesReceived bytesSent receiveErrors transmitErrors
+        receiveDropped transmitDropped utilizationPercent lastUpdated } } }';
     $packageQuery = '{ info { cpu { packages { totalPower temp } } } }';
     $diskTempQuery = '{ array { parities { temp } disks { temp } caches { temp } } }';
     $cpuTempQuery = '{ metrics { temperature { sensors { type current { value unit } } } } }';
@@ -252,6 +280,8 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
             'skip_sensors' => $skipSensors,
         ];
         $cores = cpu_cores($m['cpu']['cpus'] ?? []);
+        $interfaces = interface_health($net);
+        $utils = array_filter(array_column($interfaces, 'util'), 'is_numeric');
 
         $out[] = [
             'key'       => $key,
@@ -265,9 +295,13 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
             'cpu_sys'   => $cores['system'],
             'mem_cache' => mem_cache_percent($m['memory'] ?? null),
             'cores'     => $cores['load'],
+            'link_util' => $utils ? max($utils) : null,
+            'ifaces'    => $interfaces,
             'net'       => $net ? [
                 'rx'         => array_sum(array_map(fn($n) => (float) $n['bytesReceived'], $net)),
                 'tx'         => array_sum(array_map(fn($n) => (float) $n['bytesSent'], $net)),
+                'drops'      => net_counter($net, ['receiveDropped', 'transmitDropped']),
+                'errors'     => net_counter($net, ['receiveErrors', 'transmitErrors']),
                 'at'         => $net[0]['lastUpdated'],
                 'interfaces' => array_column($net, 'name'),
             ] : null,
@@ -306,7 +340,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
 
     $live = $pollLive ? metrics_all($servers) : null;
     if ($live === null && !empty($existing['names'])) {
-        $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? [], 'cores' => $existing['cores'] ?? []];
+        $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? [], 'cores' => $existing['cores'] ?? [], 'ifaces' => $existing['ifaces'] ?? []];
     } else {
         $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec, &$closed): array {
             $h['names'] = array_values(array_map(fn($k, $s) => [$k, $s['name']], array_keys($servers), $servers));
@@ -321,6 +355,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                     $k = $s['key'];
                     $rx = null;
                     $tx = null;
+                    $perMin = ['drops' => null, 'errors' => null];
                     $net = $s['net'];
                     if ($net && !empty($net['at'])) {
                         try {
@@ -335,14 +370,23 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                                 $rx = round(($net['rx'] - $old['rx']) / $dt, 1);
                                 $tx = round(($net['tx'] - $old['tx']) / $dt, 1);
                             }
+                            foreach (array_keys($perMin) as $c) {
+                                // A counter that went down was reset, so that interval is unknown.
+                                if ($dt > 0 && $dt <= 125 && isset($old[$c], $net[$c]) && $net[$c] >= $old[$c]) {
+                                    $perMin[$c] = round(($net[$c] - $old[$c]) / $dt * 60, 1);
+                                }
+                            }
                         }
-                        $prevNet[$k] = ['rx' => $net['rx'], 'tx' => $net['tx'], 'at' => $atMs];
+                        $prevNet[$k] = ['rx' => $net['rx'], 'tx' => $net['tx'], 'drops' => $net['drops'], 'errors' => $net['errors'], 'at' => $atMs];
                     } else {
                         unset($prevNet[$k]);
                     }
                     // Per-thread load is only kept for the latest poll; it is too bulky for history.
                     if ($s['cores']) {
                         $h['cores'][$k] = ['t' => $nowMs, 'load' => $s['cores']];
+                    }
+                    if ($s['ifaces']) {
+                        $h['ifaces'][$k] = ['t' => $nowMs, 'list' => $s['ifaces']];
                     }
                     $v[$k] = [
                         'cpu'       => $s['cpu'],
@@ -355,6 +399,9 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         'cpu_user'  => $s['cpu_user'],
                         'cpu_sys'   => $s['cpu_sys'],
                         'mem_cache' => $s['mem_cache'],
+                        'net_drops' => $perMin['drops'],
+                        'net_errors' => $perMin['errors'],
+                        'link_util' => $s['link_util'],
                     ];
                 }
                 $h['prev_net'] = $prevNet;
@@ -369,7 +416,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         $b['n'] = $n;
                         foreach ($v as $sk => $sv) {
                             $cur = $b['v'][$sk] ?? [];
-                            foreach (['cpu', 'mem', 'rx', 'tx', 'power', 'cpu_user', 'cpu_sys', 'mem_cache'] as $avgKey) {
+                            foreach (['cpu', 'mem', 'rx', 'tx', 'power', 'cpu_user', 'cpu_sys', 'mem_cache', 'net_drops', 'net_errors', 'link_util'] as $avgKey) {
                                 if ($sv[$avgKey] !== null) {
                                     $cur[$avgKey] = isset($cur[$avgKey])
                                         ? round((($cur[$avgKey] * ($n - 1)) + $sv[$avgKey]) / $n, 1)
@@ -403,7 +450,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
             }
             $h['samples'] = $samples;
             $h['coarse'] = $coarse;
-            return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse, 'cores' => $h['cores'] ?? []];
+            return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse, 'cores' => $h['cores'] ?? [], 'ifaces' => $h['ifaces'] ?? []];
         });
     }
 
@@ -453,6 +500,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
         'names'   => $history['names'],
         'samples' => $filtered,
         'cores'   => (object) ($history['cores'] ?? []),
+        'ifaces'  => (object) ($history['ifaces'] ?? []),
         'now'     => $nowMs,
     ];
 }

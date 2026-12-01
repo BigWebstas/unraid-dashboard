@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = mkdtempSync(join(tmpdir(), 'unraid-ui-'));
 const TOKEN = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
-const [WEB, MOCK, MOCK2] = [8890, 8891, 8892];
+const [WEB, MOCK, MOCK2, STATS] = [8890, 8891, 8892, 8893];
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const children = [];
 function run(cmd, args, env = {}) {
@@ -29,7 +29,7 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
   'embed'=>['token'=>'${TOKEN}','read_only'=>false,'frame_ancestors'=>[]],
   'cortex'=>['url'=>'http://127.0.0.1:${MOCK}','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
   'servers'=>[
-    'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
+    'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','ws_url'=>'http://127.0.0.1:${STATS}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
     'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],'alerts'=>['cpu_temp_warn'=>60]],
     'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
   ],
@@ -252,7 +252,7 @@ async function tests() {
   ok('CPU temperature limit lines include the server override', await eventually(`${limitsOn('CPU temperature')} === 3`));
   ok('override line is labelled', await js(`[...document.querySelectorAll('.limit-label')].some(n => n.textContent.startsWith('MOCK2 CPU warn'))`));
   await click(Q('.legend-btn'));
-  ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart:not(.stacked):not(.core-map)')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
+  ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart:not(.stacked):not(.core-map):not(.interfaces):not(.containers)')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
   await js('window.__legend = document.activeElement');
   await wait(6000); // one live redraw
   ok('legend focus survives redraw', await js(`document.activeElement === window.__legend && window.__legend.matches('.legend-btn')`));
@@ -262,6 +262,15 @@ async function tests() {
   ok('per-core cells', await eventually(`document.querySelector('.core-row')?.querySelectorAll('.core').length === 4`));
   ok('user and system breakdown', await eventually(`document.querySelector('.chart.stacked .multiple-head strong')?.textContent.includes('User 13% · System 6%') && document.querySelectorAll('.chart.stacked path.area').length > 0`));
   ok('memory breakdown', await eventually(`[...document.querySelectorAll('.chart.stacked')][1].textContent.includes('In use 61% · Reclaimable cache 29%')`));
+  ok('dropped packets graph', await js(`[...document.querySelectorAll('.chart figcaption')].some(n => n.textContent === 'Dropped packets')`));
+  ok('interface table', await eventually(`(() => { const t = document.querySelector('.chart.interfaces').textContent; return t.includes('br0.3') && t.includes('4.3%') && t.includes('1,234') && !t.includes('docker0'); })()`));
+  const containerNames = `[...document.querySelectorAll('.container-row .container-name')].map(n => n.textContent).join()`;
+  ok('busiest containers by CPU', await eventually(`${containerNames} === 'plex,cortex' && document.querySelector('.container-row strong').textContent === '251%' && document.querySelectorAll('.container-row path.line').length === 2`));
+  await click(Q('.measure button:last-child'));
+  ok('containers ranked by memory', await js(`document.querySelector('.container-row strong').textContent === '2.7 GB' && document.querySelector('.measure button:last-child').getAttribute('aria-pressed') === 'true'`));
+  await click(Q('.legend-btn'));
+  ok('hidden server leaves the container and interface lists', await js(`!document.querySelector('.container-row') && !document.querySelector('.chart.interfaces').textContent.includes('MOCKbr0')`));
+  await click(Q('.legend-btn'));
 
   // Jumping from the summary and alerts
   await js(`localStorage.removeItem('unraid-open-sections')`);
@@ -438,6 +447,7 @@ async function tests() {
 
 try {
   for (const port of [MOCK, MOCK2]) run('php', ['-S', `127.0.0.1:${port}`, 'tests/mock_unraid.php'], { MOCK_CORTEX_STATE: join(TMP, `cortex-${port}.json`) });
+  run('php', ['tests/mock_ws.php', String(STATS)]);
   // A leftover server on one of these ports would silently be tested instead.
   const web = run('php', ['-S', `127.0.0.1:${WEB}`, '-t', 'public'], { UNRAID_DASH_CONFIG: join(TMP, 'config.php'), PHP_CLI_SERVER_WORKERS: '4' });
   await wait(1000);

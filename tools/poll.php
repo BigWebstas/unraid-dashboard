@@ -11,6 +11,7 @@ if (PHP_SAPI !== 'cli') {
 
 require __DIR__ . '/../app/lib.php';
 require __DIR__ . '/../app/unraid.php';
+require __DIR__ . '/../app/containers.php';
 require __DIR__ . '/../app/alerts.php';
 require __DIR__ . '/../app/ai.php';
 require __DIR__ . '/../app/cortex.php';
@@ -56,6 +57,8 @@ if ($digest) {
 if (!$alertsOnly) {
     $m = record_and_fetch_metrics($servers, 3600, 0, true);
     $summary[] = 'metrics=' . count($m['samples']) . ' samples';
+    $containers = record_and_fetch_containers($servers, 3600);
+    $summary[] = 'containers=' . array_sum(array_map(fn($s) => count($s['list']), $containers['servers']));
 }
 
 if (!$metricsOnly) {

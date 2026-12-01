@@ -3,6 +3,7 @@ declare(strict_types=1);
 require __DIR__ . '/path.php';
 require APP_DIR . '/lib.php';
 require APP_DIR . '/unraid.php';
+require APP_DIR . '/containers.php';
 require APP_DIR . '/alerts.php';
 require APP_DIR . '/ai.php';
 require APP_DIR . '/cortex.php';
@@ -47,6 +48,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'metrics')
     $cachedOnly = ($_GET['cached'] ?? '') === '1';
     header('Content-Type: application/json');
     echo json_encode(record_and_fetch_metrics($servers, $window, $since, true, $cachedOnly));
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'containers') {
+    // Like graph polling, this never extends the idle timeout.
+    session_write_close();
+    header('Content-Type: application/json');
+    echo json_encode(record_and_fetch_containers($servers, (int) ($_GET['window'] ?? 300), ($_GET['cached'] ?? '') === '1'));
     exit;
 }
 
