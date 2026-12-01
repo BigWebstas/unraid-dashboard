@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.12.0';
-import { rowMenu } from './ui.js?v=1.12.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.13.0';
+import { rowMenu } from './ui.js?v=1.13.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
@@ -184,7 +184,7 @@ function pluginUpdateCard(s, updates, ctx) {
   return sec(ctx, s, 'plugin-updates', 'Plugin updates', `${updates.length} available`, false, table(['Plugin', 'New version', ''], rows));
 }
 
-const DANGER = new Set(['remove_dead', 'vm_force_stop', 'vm_reset']);
+const DANGER = new Set(['remove', 'remove_dead', 'vm_force_stop', 'vm_reset']);
 
 function actionButton(s, c, action, label, ctx) {
   const text = label || action;
@@ -193,10 +193,12 @@ function actionButton(s, c, action, label, ctx) {
   const name = c.names[0].replace(/^\//, '');
   const prompt = action === 'remove_dead'
     ? `Permanently remove dead container ${name} on ${s.name}? The image is kept.`
+    : action === 'remove'
+    ? `Permanently remove container ${name} on ${s.name}? Its image and mapped folders are kept, but anything stored only inside the container is lost.`
     : action === 'update'
     ? `Pull the latest image and recreate ${name} on ${s.name}?`
     : `${cap1(text)} ${name} on ${s.name}?`;
-  const verb = action === 'remove_dead' ? 'Remove container' : `${cap1(text)} container`;
+  const verb = action.startsWith('remove') ? 'Remove container' : `${cap1(text)} container`;
   btn.addEventListener('click', () => ctx.ask(prompt, () => ctx.act(s, { id: c.id, action }, `${name}: ${text}`), { verb, danger: DANGER.has(action) }));
   return btn;
 }
@@ -502,7 +504,7 @@ function dockerCard(s, dockerData, ctx) {
       // One primary action stays visible; the rest go in the row menu.
       const verbs = isDead(c) ? ['remove_dead'] : [
         ...(c.isUpdateAvailable ? ['update'] : []),
-        ...(c.state === 'RUNNING' ? ['restart', 'stop'] : c.state === 'EXITED' ? ['start'] : []),
+        ...(c.state === 'RUNNING' ? ['restart', 'stop'] : c.state === 'EXITED' ? ['start', 'remove'] : []),
       ];
       const buttons = c.protected ? [] : verbs.map(a => actionButton(s, c, a, a === 'remove_dead' ? 'remove' : a, ctx));
       const [primary, ...rest] = buttons;

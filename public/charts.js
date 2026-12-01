@@ -10,6 +10,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
   let cores = {};   // { key: { t, load: [percent per thread] } }, latest poll only
   let ifaces = {};  // { key: { t, list: [{ name, state, util, drops, errors }] } }, latest poll only
   let containers = null; // latest answer of the containers view
+  let gpus = {};    // { key: { t, list: [{ name, util, mem, temp, fan }] } }, latest poll only
   let names = [];   // [[key, name]] in config order, which fixes each server's color
   let liveBusy = false;
   let rangeSeq = 0;
@@ -145,7 +146,14 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     });
   }
 
-  function chart(title, value, format, fixedMax, minCeiling, thresholdLines) {
+  // One line per server in its own color.
+  const serverSeries = value => () => names.map(([key, name], i) => ({ id: key, server: key, name, cls: `s${i % 6 + 1}`, read: s => value(s.v?.[key]) }));
+  // One line per graphics card: its server's color, dashed for that server's further cards.
+  const gpuSeries = field => () => names.flatMap(([key, name], i) => (gpus[key]?.list || []).map((g, n) => ({
+    id: `${key}#${n}`, server: key, name: `${name} ${g.name}`, cls: `s${i % 6 + 1}${n ? ' alt' : ''}`, read: s => s.v?.[key]?.[`gpu${n}_${field}`] ?? null,
+  })));
+
+  function chart(title, value, format, fixedMax, minCeiling, thresholdLines, seriesOf = serverSeries(value)) {
     const legend = node('ul', 'legend');
     const dataLayer = svg('g', { class: 'chart-data' });
     const hoverLayer = svg('g', { class: 'chart-hover' });
@@ -156,19 +164,20 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     const table = node('div', 'scroll');
     const details = node('details', '', node('summary', '', 'Data table'), table);
     const status = node('p', 'muted', 'Collecting samples…');
-    host.append(node('figure', 'chart', node('figcaption', '', title), legend, node('div', 'plot', plot, tip), status, details));
+    const figure = node('figure', 'chart', node('figcaption', '', title), legend, node('div', 'plot', plot, tip), status, details);
+    host.append(figure);
 
     const items = new Map();
-    const shownNames = () => names.map(([key, name], i) => [key, name, i]).filter(([key]) => !hidden.has(key));
+    const shownSeries = () => seriesOf().filter(x => !hidden.has(x.server));
     let state = { visible: [], max: fixedMax || 100, endT: Date.now(), win: windowMs(), y: () => H - B };
     let lastHoverKey = '';
 
     // Legend buttons are reused between redraws so keyboard focus stays put.
-    function legendItem(key, name, i, last) {
-      let it = items.get(key);
+    function legendItem({ id, server: key, name, cls }, last) {
+      let it = items.get(id);
       if (!it) {
         const label = node('span', ''), val = node('strong', 'num');
-        const btn = node('button', 'legend-btn', node('span', `key s${i % 6 + 1}`), label, val);
+        const btn = node('button', 'legend-btn', node('span', `key ${cls}`), label, val);
         btn.type = 'button';
         btn.addEventListener('click', () => {
           if (hidden.has(key)) hidden.delete(key); else hidden.add(key);
@@ -176,13 +185,14 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
           redraw(true);
         });
         it = { li: node('li', '', btn), btn, label, val };
-        items.set(key, it);
+        items.set(id, it);
         legend.append(it.li);
       }
       it.label.textContent = `${name} `;
       it.val.textContent = format(last);
       it.btn.setAttribute('aria-pressed', String(!hidden.has(key)));
-      it.btn.title = hidden.has(key) ? `Show ${name} on all graphs` : `Hide ${name} on all graphs`;
+      const server = names.find(([k]) => k === key)?.[1] ?? name;
+      it.btn.title = hidden.has(key) ? `Show ${server} on all graphs` : `Hide ${server} on all graphs`;
     }
 
     const end = () => samples.length ? samples[samples.length - 1].t : Date.now();
@@ -191,7 +201,10 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     function draw() {
       const win = windowMs(), gap = gapMs(), endT = end();
       const visible = samples.filter(s => endT - s.t <= win);
-      const values = visible.flatMap(s => shownNames().map(([k]) => value(s.v?.[k]))).filter(v => v !== null && v !== undefined);
+      const series = seriesOf();
+      // A graph with nothing that could ever be plotted, such as GPUs without a source, is left out.
+      figure.hidden = names.length > 0 && !series.length;
+      const values = visible.flatMap(s => shownSeries().map(x => x.read(s))).filter(v => v !== null && v !== undefined);
       const lines = thresholdLines ? thresholdLines() : [];
       // Temperature graphs with threshold lines leave just enough headroom to show them.
       const max = fixedMax || (lines.length ? Math.ceil((Math.max(minCeiling, ...values, ...lines.map(l => l.v)) + 4) / 10) * 10 : niceMax(Math.max(0, ...values), minCeiling || 1000));
@@ -227,17 +240,16 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
         label.textContent = `${l.labels.join(' / ')} ${l.v}°`;
         frag.append(label);
       }
-      for (const [key, li] of items) {
-        if (!names.some(([k]) => k === key)) { li.li.remove(); items.delete(key); }
+      for (const [id, li] of items) {
+        if (!series.some(x => x.id === id)) { li.li.remove(); items.delete(id); }
       }
-      names.forEach(([key, name], i) => {
-        const last = visible.length ? value(visible[visible.length - 1].v?.[key]) : null;
-        legendItem(key, name, i, last);
-        if (hidden.has(key)) return;
+      series.forEach(x => {
+        legendItem(x, visible.length ? x.read(visible[visible.length - 1]) : null);
+        if (hidden.has(x.server)) return;
         let d = '', before = 0, runLen = 0, lastPt = null;
         const dots = [];
         for (const s of visible) {
-          const v = value(s.v?.[key]);
+          const v = x.read(s);
           if (v === null || v === undefined) {
             if (runLen === 1 && lastPt) dots.push(lastPt);
             before = 0; runLen = 0; lastPt = null;
@@ -256,11 +268,11 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
           lastPt = [px, py];
         }
         if (runLen === 1 && lastPt) dots.push(lastPt);
-        if (d) frag.append(svg('path', { d, class: `line s${i % 6 + 1}` }));
-        for (const [cx, cy] of dots) frag.append(svg('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 2.5, class: `mark s${i % 6 + 1}` }));
+        if (d) frag.append(svg('path', { d, class: `line ${x.cls}` }));
+        for (const [cx, cy] of dots) frag.append(svg('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: 2.5, class: `mark ${x.cls}` }));
       });
       dataLayer.replaceChildren(frag);
-      status.textContent = names.length && !shownNames().length ? 'All servers are hidden. Select one in the legend.' : 'Collecting samples…';
+      status.textContent = series.length && !shownSeries().length ? 'All servers are hidden. Select one in the legend.' : 'Collecting samples…';
       status.hidden = values.length > 0;
       lastHoverKey = '';
       drawHover();
@@ -271,7 +283,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
       const { visible, endT, win, y } = state;
       const s = nearest(visible);
       const isOwner = hoverOwner === plot;
-      const hoverKey = s ? `${s.t}|${isOwner ? 1 : 0}|${shownNames().map(([k]) => k).join(',')}` : 'none';
+      const hoverKey = s ? `${s.t}|${isOwner ? 1 : 0}|${shownSeries().map(x => x.id).join(',')}` : 'none';
       if (hoverKey === lastHoverKey) return;
       lastHoverKey = hoverKey;
 
@@ -280,37 +292,35 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
         tip.hidden = true;
         // Restore latest values in legend when cursor leaves.
         const latest = visible.length ? visible[visible.length - 1] : null;
-        names.forEach(([key]) => {
-          const it = items.get(key);
-          if (it) it.val.textContent = format(latest ? value(latest.v?.[key]) : null);
-        });
+        for (const x of seriesOf()) {
+          const it = items.get(x.id);
+          if (it) it.val.textContent = format(latest ? x.read(latest) : null);
+        }
         return;
       }
 
       const cx = xAt(s.t, endT, win);
       const frag = document.createDocumentFragment();
       frag.append(svg('line', { x1: cx, x2: cx, y1: T, y2: H - B, class: isOwner ? 'cross' : 'cross synced' }));
-      const shown = shownNames();
-      for (const [key, , i] of shown) {
-        const v = value(s.v?.[key]);
+      const shown = shownSeries();
+      for (const x of shown) {
+        const v = x.read(s);
         if (v !== null && v !== undefined) {
-          frag.append(svg('circle', { cx, cy: y(v), r: isOwner ? 4 : 3, class: `mark s${i % 6 + 1}` }));
+          frag.append(svg('circle', { cx, cy: y(v), r: isOwner ? 4 : 3, class: `mark ${x.cls}` }));
         }
       }
       hoverLayer.append(frag);
 
       // Update legend values on every chart so synced charts display the hovered timestamp's numbers cleanly.
-      names.forEach(([key]) => {
-        const it = items.get(key);
-        if (it) it.val.textContent = format(value(s.v?.[key]));
-      });
+      for (const x of seriesOf()) {
+        const it = items.get(x.id);
+        if (it) it.val.textContent = format(x.read(s));
+      }
 
       if (isOwner) {
         tip.hidden = false;
-        tip.replaceChildren(node('div', 'muted', clock(s.t)), ...shown.map(([key, name, i]) => {
-          const v = value(s.v?.[key]);
-          return node('div', '', node('span', `key s${i % 6 + 1}`), `${name} `, node('strong', 'num', format(v)));
-        }));
+        tip.replaceChildren(node('div', 'muted', clock(s.t)), ...shown.map(x =>
+          node('div', '', node('span', `key ${x.cls}`), `${x.name} `, node('strong', 'num', format(x.read(s))))));
         tip.classList.toggle('left', cx > W / 2);
       } else {
         tip.hidden = true;
@@ -318,9 +328,10 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     }
 
     function fill(visible) {
+      const series = seriesOf();
       table.replaceChildren(node('table', '',
-        node('tr', '', node('th', '', 'Time'), ...names.map(([, n]) => node('th', '', n))),
-        ...visible.slice(-12).reverse().map(s => node('tr', '', node('td', '', clock(s.t)), ...names.map(([k]) => node('td', 'num', format(value(s.v?.[k]))))))));
+        node('tr', '', node('th', '', 'Time'), ...series.map(x => node('th', '', x.name))),
+        ...visible.slice(-12).reverse().map(s => node('tr', '', node('td', '', clock(s.t)), ...series.map(x => node('td', 'num', format(x.read(s))))))));
     }
 
     bindCursor(plot, () => state);
@@ -491,6 +502,25 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     return { draw, drawHover: () => {} };
   }
 
+  // Current readings of every graphics card, including fan speed, which is not graphed.
+  function gpuTable() {
+    const body = node('div', 'scroll');
+    const status = node('p', 'muted', 'Collecting samples…');
+    const figure = node('figure', 'chart gpus', node('figcaption', '', 'GPUs (now)'), body, status);
+    host.append(figure);
+    function draw() {
+      figure.hidden = !names.some(([key]) => gpus[key]);
+      const newest = samples.length ? samples[samples.length - 1].t : Date.now();
+      const rows = names.flatMap(([key, name], i) => hidden.has(key) || !gpus[key] || newest - gpus[key].t >= 150000 ? []
+        : gpus[key].list.map((g, n) => node('tr', '', node('td', '', node('span', `key s${i % 6 + 1}${n ? ' alt' : ''}`), `${name} ${g.name}`),
+          node('td', 'num', percent(g.util)), node('td', 'num', percent(g.mem)), node('td', 'num', celsius(g.temp)), node('td', 'num', percent(g.fan)))));
+      body.replaceChildren(...(rows.length ? [node('table', '', node('tr', '', ...['Card', 'Use', 'Memory', 'Temp', 'Fan'].map(h => node('th', '', h))), ...rows)] : []));
+      status.textContent = hiddenAll() ? 'All servers are hidden. Select one in a graph legend above.' : 'No recent GPU readings.';
+      status.hidden = rows.length > 0;
+    }
+    return { draw, drawHover: () => {} };
+  }
+
   // The busiest containers of each server: a current value beside its recent history.
   function containerCard() {
     const measures = [
@@ -609,6 +639,10 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
       { label: 'In use', value: v => v.mem },
       { label: 'Reclaimable cache', value: v => v.mem_cache },
     ]),
+    chart('GPU usage', null, percent, 100, 0, null, gpuSeries('util')),
+    chart('GPU memory', null, percent, 100, 0, null, gpuSeries('mem')),
+    chart('GPU temperature', null, celsius, 0, 80, null, gpuSeries('temp')),
+    gpuTable(),
     containerChart = containerCard(),
   ];
 
@@ -688,6 +722,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
       samples = Array.isArray(data.samples) ? data.samples : [];
       cores = data.cores || {};
       ifaces = data.ifaces || {};
+      gpus = data.gpus || {};
       redraw(true);
     } catch {
       // Fall back to next live poll.
@@ -713,6 +748,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
       else samples = incoming;
       cores = data.cores || {};
       ifaces = data.ifaces || {};
+      gpus = data.gpus || {};
       lastLiveAt = Date.now();
       redraw(force);
     } catch {
@@ -770,14 +806,16 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
       const win = windowMs();
       const endT = samples.length ? samples[samples.length - 1].t : Date.now();
       const visible = samples.filter(s => endT - s.t <= win);
-      const rows = ['timestamp,server,cpu_pct,mem_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c,cpu_power_w,cpu_user_pct,cpu_system_pct,mem_cache_pct,net_drops_per_min,net_errors_per_min,link_use_pct'];
+      const cards = Math.max(0, ...Object.values(gpus).map(g => g.list.length));
+      const gpuCols = [...Array(cards).keys()].flatMap(n => [`gpu${n}_util`, `gpu${n}_mem`, `gpu${n}_temp`]);
+      const rows = ['timestamp,server,cpu_pct,mem_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c,cpu_power_w,cpu_user_pct,cpu_system_pct,mem_cache_pct,net_drops_per_min,net_errors_per_min,link_use_pct' + gpuCols.map(k => `,${k}`).join('')];
       const esc = v => (v === null || v === undefined ? '' : String(v));
       for (const s of visible) {
         const iso = new Date(s.t).toISOString();
         for (const [k, name] of names) {
           const v = s.v?.[k];
           if (!v) continue;
-          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp), esc(v.power), esc(v.cpu_user), esc(v.cpu_sys), esc(v.mem_cache), esc(v.net_drops), esc(v.net_errors), esc(v.link_util)].join(','));
+          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp), esc(v.power), esc(v.cpu_user), esc(v.cpu_sys), esc(v.mem_cache), esc(v.net_drops), esc(v.net_errors), esc(v.link_util), ...gpuCols.map(k => esc(v[k]))].join(','));
         }
       }
       return { csv: rows.join('\n') + '\n', label: windowSec > 86400 ? `${Math.round(windowSec / 86400)}d` : windowSec >= 3600 ? `${Math.round(windowSec / 3600)}h` : `${Math.round(windowSec / 60)}m`, count: rows.length - 1 };

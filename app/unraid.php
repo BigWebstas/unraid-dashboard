@@ -200,6 +200,69 @@ function interface_health(array $net): array
     ], array_values($net));
 }
 
+/** The cards in a Glances GPU response, with null for anything a card does not report. */
+function gpu_list(?array $rows): array
+{
+    $num = fn($v) => is_numeric($v) ? round((float) $v, 1) : null;
+    $out = [];
+    foreach ($rows ?? [] as $g) {
+        if (is_array($g) && isset($g['gpu_id'])) {
+            $out[] = [
+                'name' => substr((string) ($g['name'] ?? 'GPU'), 0, 80),
+                'util' => $num($g['proc'] ?? null),
+                'mem'  => $num($g['mem'] ?? null),
+                'temp' => $num($g['temperature'] ?? null),
+                'fan'  => $num($g['fan_speed'] ?? null),
+            ];
+        }
+    }
+    return array_slice($out, 0, 8);
+}
+
+/**
+ * GPU readings from the Glances instance of each server that has a 'glances_url'; the Unraid API
+ * reports none. Glances 4 and 3 answer on different paths, so both are asked at once.
+ */
+function gpu_all(array $servers): array
+{
+    $multi = curl_multi_init();
+    $handles = [];
+    foreach ($servers as $key => $server) {
+        $base = rtrim((string) ($server['glances_url'] ?? ''), '/');
+        if (!preg_match('#^https?://#i', $base)) {
+            continue;
+        }
+        foreach ([4, 3] as $version) {
+            $h = curl_init("$base/api/$version/gpu");
+            curl_setopt_array($h, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 2,
+                CURLOPT_TIMEOUT        => 3,
+                CURLOPT_FOLLOWLOCATION => false,
+            ]);
+            curl_apply_tls($h, (bool) ($server['verify_tls'] ?? true));
+            curl_multi_add_handle($multi, $h);
+            $handles[] = [$key, $h];
+        }
+    }
+    do {
+        $state = curl_multi_exec($multi, $running);
+        if ($running) {
+            curl_multi_select($multi, 1.0);
+        }
+    } while ($running && $state === CURLM_OK);
+
+    $out = [];
+    foreach ($handles as [$key, $h]) {
+        $rows = curl_getinfo($h, CURLINFO_RESPONSE_CODE) === 200 ? json_decode((string) curl_multi_getcontent($h), true) : null;
+        if (is_array($rows) && ($list = gpu_list($rows))) {
+            $out[$key] = $list;
+        }
+        curl_multi_remove_handle($multi, $h);
+    }
+    return $out;
+}
+
 /** CPU, memory, power, temperatures and uplink network counters. */
 function metrics_all(array $servers, bool $refreshCpuTemp = false): array
 {
@@ -232,6 +295,7 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
         }
     }
     $results = gql_many($jobs);
+    $gpus = gpu_all($servers);
 
     $newTempEntries = [];
     $out = [];
@@ -297,6 +361,7 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
             'cores'     => $cores['load'],
             'link_util' => $utils ? max($utils) : null,
             'ifaces'    => $interfaces,
+            'gpus'      => $gpus[$key] ?? [],
             'net'       => $net ? [
                 'rx'         => array_sum(array_map(fn($n) => (float) $n['bytesReceived'], $net)),
                 'tx'         => array_sum(array_map(fn($n) => (float) $n['bytesSent'], $net)),
@@ -340,7 +405,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
 
     $live = $pollLive ? metrics_all($servers) : null;
     if ($live === null && !empty($existing['names'])) {
-        $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? [], 'cores' => $existing['cores'] ?? [], 'ifaces' => $existing['ifaces'] ?? []];
+        $history = ['names' => $existing['names'], 'samples' => $existingSamples, 'coarse' => $existing['coarse'] ?? [], 'cores' => $existing['cores'] ?? [], 'ifaces' => $existing['ifaces'] ?? [], 'gpus' => $existing['gpus'] ?? []];
     } else {
         $history = with_data_file('metrics-history.php', ['names' => [], 'samples' => [], 'coarse' => [], 'prev_net' => []], function (array &$h) use ($servers, $live, $nowMs, $fineSec, $coarseSec, &$closed): array {
             $h['names'] = array_values(array_map(fn($k, $s) => [$k, $s['name']], array_keys($servers), $servers));
@@ -403,6 +468,12 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         'net_errors' => $perMin['errors'],
                         'link_util' => $s['link_util'],
                     ];
+                    if ($s['gpus']) {
+                        $h['gpus'][$k] = ['t' => $nowMs, 'list' => $s['gpus']];
+                        foreach ($s['gpus'] as $n => $g) {
+                            $v[$k] += ["gpu{$n}_util" => $g['util'], "gpu{$n}_mem" => $g['mem'], "gpu{$n}_temp" => $g['temp']];
+                        }
+                    }
                 }
                 $h['prev_net'] = $prevNet;
                 if (!$last || ($nowMs - (int) $last['t']) >= 3500) {
@@ -416,14 +487,14 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         $b['n'] = $n;
                         foreach ($v as $sk => $sv) {
                             $cur = $b['v'][$sk] ?? [];
-                            foreach (['cpu', 'mem', 'rx', 'tx', 'power', 'cpu_user', 'cpu_sys', 'mem_cache', 'net_drops', 'net_errors', 'link_util'] as $avgKey) {
+                            foreach (['cpu', 'mem', 'rx', 'tx', 'power', 'cpu_user', 'cpu_sys', 'mem_cache', 'net_drops', 'net_errors', 'link_util', ...preg_grep('/^gpu\d+_(util|mem)$/', array_keys($sv))] as $avgKey) {
                                 if ($sv[$avgKey] !== null) {
                                     $cur[$avgKey] = isset($cur[$avgKey])
                                         ? round((($cur[$avgKey] * ($n - 1)) + $sv[$avgKey]) / $n, 1)
                                         : $sv[$avgKey];
                                 }
                             }
-                            foreach (['cpu_temp', 'disk_temp'] as $maxKey) {
+                            foreach (['cpu_temp', 'disk_temp', ...preg_grep('/^gpu\d+_temp$/', array_keys($sv))] as $maxKey) {
                                 if ($sv[$maxKey] !== null) {
                                     $cur[$maxKey] = isset($cur[$maxKey]) ? max($cur[$maxKey], $sv[$maxKey]) : $sv[$maxKey];
                                 }
@@ -450,7 +521,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
             }
             $h['samples'] = $samples;
             $h['coarse'] = $coarse;
-            return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse, 'cores' => $h['cores'] ?? [], 'ifaces' => $h['ifaces'] ?? []];
+            return ['names' => $h['names'], 'samples' => $samples, 'coarse' => $coarse, 'cores' => $h['cores'] ?? [], 'ifaces' => $h['ifaces'] ?? [], 'gpus' => $h['gpus'] ?? []];
         });
     }
 
@@ -501,6 +572,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
         'samples' => $filtered,
         'cores'   => (object) ($history['cores'] ?? []),
         'ifaces'  => (object) ($history['ifaces'] ?? []),
+        'gpus'    => (object) ($history['gpus'] ?? []),
         'now'     => $nowMs,
     ];
 }
@@ -827,7 +899,7 @@ function is_dead_container(array $c): bool
 
 function run_container_mutation(array $server, string $id, string $action): array
 {
-    if ($action === 'remove_dead') {
+    if ($action === 'remove_dead' || $action === 'remove') {
         return gql($server, 'mutation($id: PrefixedID!) { docker { removeContainer(id: $id, withImage: false) } }', ['id' => $id]);
     }
     if ($action === 'update') {
@@ -848,7 +920,7 @@ function run_container_mutation(array $server, string $id, string $action): arra
 /** @return array{0: int, 1: string} HTTP status and message */
 function container_action(array $server, string $id, string $action): array
 {
-    if (!in_array($action, ['start', 'stop', 'restart', 'remove_dead', 'update'], true)) {
+    if (!in_array($action, ['start', 'stop', 'restart', 'remove', 'remove_dead', 'update'], true)) {
         return [400, 'Unknown action'];
     }
     // Look the container up fresh: the id from the browser is never trusted on its own.
@@ -869,16 +941,21 @@ function container_action(array $server, string $id, string $action): array
     if ($action === 'remove_dead' && !is_dead_container($found)) {
         return [409, "$name is not dead"];
     }
+    // Only a stopped container can be removed, so nothing in use disappears.
+    if ($action === 'remove' && ($found['state'] ?? '') !== 'EXITED') {
+        return [409, "Stop $name before removing it"];
+    }
     $r = run_container_mutation($server, $id, $action);
     audit("action=$action server={$server['name']} container=$name result=" . ($r['error'] ?? 'ok'));
     $done = match ($action) {
         'remove_dead' => "$name: dead container removed",
+        'remove'      => "$name: container removed",
         'update'      => "$name: update completed",
         default       => "$name: $action done",
     };
     if ($r['error']) {
         $err = $r['error'];
-        if ($action === 'remove_dead' && str_contains($err, 'Forbidden')) {
+        if (str_starts_with($action, 'remove') && str_contains($err, 'Forbidden')) {
             return [403, "Forbidden — grant Delete: Docker on {$server['name']}'s Unraid API key"];
         }
         return [502, $err];

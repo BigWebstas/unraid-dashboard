@@ -179,7 +179,11 @@ figcaption { font-weight: 600; font-size: 15px; }
 .core-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(18px, 1fr)); gap: 2px; }
 .core { height: 18px; border-radius: 3px; background: color-mix(in srgb, var(--part-1) var(--load), var(--line)); }
 .core:hover { outline: 2px solid var(--text); }
-.interfaces td .key { margin-right: 6px; }
+.interfaces td .key, .gpus td .key { margin-right: 6px; }
+/* A server's further cards share its color and are told apart by dashes. */
+.line.alt { stroke-dasharray: 6 4; }
+.key.alt { background: repeating-linear-gradient(90deg, var(--c) 0 4px, transparent 4px 6px); }
+.chart[hidden] { display: none; }
 .chart.containers { grid-column: 1 / -1; contain-intrinsic-size: auto 320px; }
 .measure { display: flex; gap: 6px; }
 .measure button[aria-pressed="true"] { border-color: var(--text); font-weight: 600; }

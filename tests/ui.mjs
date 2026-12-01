@@ -30,7 +30,7 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
   'cortex'=>['url'=>'http://127.0.0.1:${MOCK}','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
   'plugin_urls'=>['a'=>['tailscale'=>'https://example.test/tailscale.plg']],
   'servers'=>[
-    'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','ws_url'=>'http://127.0.0.1:${STATS}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
+    'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','ws_url'=>'http://127.0.0.1:${STATS}','glances_url'=>'http://127.0.0.1:${MOCK}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
     'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],'alerts'=>['cpu_temp_warn'=>60]],
     'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[]],
   ],
@@ -253,7 +253,7 @@ async function tests() {
   ok('CPU temperature limit lines include the server override', await eventually(`${limitsOn('CPU temperature')} === 3`));
   ok('override line is labelled', await js(`[...document.querySelectorAll('.limit-label')].some(n => n.textContent.startsWith('MOCK2 CPU warn'))`));
   await click(Q('.legend-btn'));
-  ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart:not(.stacked):not(.core-map):not(.interfaces):not(.containers)')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
+  ok('legend hides a server on every graph', await js(`[...document.querySelectorAll('.chart:not(.stacked):not(.core-map):not(.interfaces):not(.containers):not(.gpus)')].every(c => c.querySelector('.legend-btn').getAttribute('aria-pressed') === 'false')`));
   await js('window.__legend = document.activeElement');
   await wait(6000); // one live redraw
   ok('legend focus survives redraw', await js(`document.activeElement === window.__legend && window.__legend.matches('.legend-btn')`));
@@ -265,6 +265,9 @@ async function tests() {
   ok('memory breakdown', await eventually(`[...document.querySelectorAll('.chart.stacked')][1].textContent.includes('In use 61% · Reclaimable cache 29%')`));
   ok('dropped packets graph', await js(`[...document.querySelectorAll('.chart figcaption')].some(n => n.textContent === 'Dropped packets')`));
   ok('interface table', await eventually(`(() => { const t = document.querySelector('.chart.interfaces').textContent; return t.includes('br0.3') && t.includes('4.3%') && t.includes('1,234') && !t.includes('docker0'); })()`));
+  const gpuChart = title => `[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === '${title}')`;
+  ok('a graph line per GPU, the second dashed', await eventually(`(() => { const c = ${gpuChart('GPU usage')}; return !c.hidden && c.querySelectorAll('.legend-btn').length === 2 && c.querySelectorAll('.key.alt').length === 1 && c.querySelector('.legend').textContent.includes('MOCK Quadro P620 12%'); })()`));
+  ok('GPU table', await eventually(`(() => { const t = document.querySelector('.chart.gpus').textContent; return t.includes('Quadro M2000') && t.includes('73%') && t.includes('69°C') && t.includes('59%'); })()`));
   const containerNames = `[...document.querySelectorAll('.container-row .container-name')].map(n => n.textContent).join()`;
   ok('busiest containers by CPU', await eventually(`${containerNames} === 'plex,cortex' && document.querySelector('.container-row strong').textContent === '251%' && document.querySelectorAll('.container-row path.line').length === 2`));
   await click(Q('.measure button:last-child'));
@@ -275,7 +278,7 @@ async function tests() {
 
   const parityHist = `[...document.querySelectorAll('details')].find(d => d.querySelector('summary')?.textContent.startsWith('Parity history'))`;
   ok('old parity errors do not flag the section', await eventually(`(() => { const d = ${parityHist}; return !d.querySelector('summary .badge.bad') && d.querySelectorAll('tr.bad').length === 1; })()`));
-  const parityRule = await js(`import('./js/cards.js?v=1.12.0').then(m => {
+  const parityRule = await js(`import('./js/cards.js?v=1.13.0').then(m => {
     const run = (day, status, errors = 0) => ({ date: '2026-01-' + day + 'T00:00:00Z', status, errors });
     const count = h => m.currentParityProblems(h).length;
     return [
@@ -296,6 +299,17 @@ async function tests() {
   await click(Q('#confirm-yes'));
   ok('installer output shown as text', await eventually(`document.querySelector('#plugin-meta').textContent === 'Update installed' && document.querySelector('#plugin-body').textContent.includes('<img src=x>') && !document.querySelector('#plugin-body img')`));
   await click(Q('#plugin-close'));
+
+  // Removal is offered for stopped containers only, behind a confirmation.
+  const removeState = await js(`(() => {
+    const rows = [...document.querySelectorAll('#server-a details[data-key="a-docker"] tr[data-row]')];
+    const has = id => [...(rows.find(r => r.dataset.row === id)?.querySelectorAll('button') || [])].some(b => b.textContent === 'remove');
+    return [has('a:1'), has('a:2'), has('a:3'), has('a:4')].join();
+  })()`);
+  ok('remove offered on stopped and dead containers only', removeState === 'false,true,false,true', removeState);
+  await js(`[...document.querySelector('#server-a tr[data-row="a:2"]').querySelectorAll('button')].find(b => b.textContent === 'remove').click()`);
+  ok('removing asks first and says what is kept', await js(`document.querySelector('#confirm').open && document.querySelector('#confirm-text').textContent.includes('mapped folders are kept') && document.querySelector('#confirm-yes').classList.contains('danger')`));
+  await click(Q('#confirm-no'));
 
   // Jumping from the summary and alerts
   await js(`localStorage.removeItem('unraid-open-sections')`);

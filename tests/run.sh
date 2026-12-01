@@ -38,7 +38,7 @@ cat >"$T/config.php" <<EOF
     'summary'=>['token'=>'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'],
     'cortex'=>['url'=>'http://127.0.0.1:8791','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
     'servers'=>[
-        'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','ws_url'=>'http://127.0.0.1:8793','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
+        'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:8791','ws_url'=>'http://127.0.0.1:8793','glances_url'=>'http://127.0.0.1:8791/','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
         'b'=>['name'=>'DOWN','url'=>'http://127.0.0.1:1','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],
               'alerts'=>['cpu_temp_warn'=>99,'disk_temp_warn'=>50,'webhooks'=>1]],
     ],
@@ -146,6 +146,10 @@ check "remove dead refuses running" "$(act "$TOKEN" a:3 remove_dead)" "plex is n
 check "remove dead refuses protected" "$(act "$TOKEN" a:1 remove_dead)" "cortex is protected"
 check "remove dead single" "$(act "$TOKEN" a:4 remove_dead)" "zombie: dead container removed"
 check "remove dead bulk" "$(post "$TOKEN" '{"server":"a","action":"docker_remove_dead"}')" "removed 1 dead container"
+check "remove refuses running" "$(act "$TOKEN" a:3 remove)" "Stop plex before removing it"
+check "remove refuses protected" "$(act "$TOKEN" a:1 remove)" "cortex is protected"
+check "remove stopped container" "$(act "$TOKEN" a:2 remove)" "container removed"
+check "remove audited" "$(cat "$T/data/audit.log.php")" "action=remove server=MOCK"
 check "audit log remove_dead" "$(cat "$T/data/audit.log.php")" "action=remove_dead server=MOCK container=zombie result=ok"
 LOGS=$(c "$U/api.php?view=logs&server=a&id=a:1&tail=50&active=1")
 check "container logs (protected allowed)" "$LOGS" 'server listening on :8080'
@@ -376,6 +380,12 @@ check "per-core load kept out of history" "$(php -r '$d=json_decode(substr(file_
 pure() { php -r 'require "app/lib.php"; require "app/unraid.php"; echo json_encode(eval($argv[1]));' "$1"; }
 check "missing package data is blank" "$(pure 'return [cpu_packages(null), cpu_packages(["totalPower"=>0,"temp"=>[]]), cpu_cores([]), mem_cache_percent(["total"=>1])];')" '[{"power":null,"temp":null},{"power":null,"temp":null},{"load":[],"user":null,"system":null},null]'
 check "uplinks only" "$M2" '"rx":2000,"tx":1000'
+check "gpu readings in history" "$M2" '"gpu0_util":12,"gpu0_mem":73,"gpu0_temp":69,"gpu1_util":5,"gpu1_mem":28.8,"gpu1_temp":63'
+check "latest gpu list" "$M2" '{"name":"Quadro M2000","util":5,"mem":28.8,"temp":63,"fan":null}'
+[[ "$M2" != *glances* && "$M2" != *8791* ]] && echo "ok   Glances address not sent to browser" || { echo "FAIL Glances address sent"; fails=1; }
+check "unusable Glances replies ignored" "$(UNRAID_DASH_CONFIG="$T/config.php" pure 'return [gpu_list(null), gpu_list(["error"=>"x"]), gpu_all(["a"=>["glances_url"=>"file:///etc/passwd"],"b"=>["glances_url"=>"http://127.0.0.1:1"]])];')" '[[],[],[]]'
+GH=$(UNRAID_DASH_CONFIG="$T/hist.php" php -r 'require "app/lib.php"; require "app/unraid.php"; $now=(int)(microtime(true)*1000); $h=intdiv($now-5*86400000,3600000)*3600000; foreach([[0,10,40],[300000,30,50]] as [$o,$u,$t]) record_hourly_metrics(["b"=>$h+$o,"t"=>$h+$o,"n"=>1,"v"=>["g"=>["gpu0_util"=>$u,"gpu0_temp"=>$t]]],$now); foreach(record_and_fetch_metrics(config()["servers"],604800,0,false)["samples"] as $x) if(isset($x["v"]["g"])) echo json_encode($x["v"]["g"]);')
+check "gpu usage averaged and temperature kept at its peak" "$GH" '{"gpu0_util":20,"gpu0_temp":50}'
 check "link use is the busiest uplink" "$M2" '"link_util":4.25'
 check "interface health listed" "$M2" '{"name":"br0.3","state":"up","util":0.5,"drops":1234,"errors":3}'
 sed "s#$T/data#$T/netdata#" "$T/config.php" >"$T/net.php"

@@ -18,6 +18,18 @@ if (str_starts_with($uri, '/webhook')) {
     echo json_encode(['ok' => true]);
     return;
 }
+// Glances 3, as installed on the real servers: there is no version 4 path.
+if (str_starts_with($uri, '/api/3/gpu')) {
+    echo json_encode([
+        ['key' => 'gpu_id', 'gpu_id' => 0, 'name' => 'Quadro P620', 'mem' => 73.04, 'proc' => 12, 'temperature' => 69, 'fan_speed' => 59],
+        ['key' => 'gpu_id', 'gpu_id' => 1, 'name' => 'Quadro M2000', 'mem' => 28.8, 'proc' => 5, 'temperature' => 63, 'fan_speed' => null],
+    ]);
+    return;
+}
+if (str_starts_with($uri, '/api/4/')) {
+    http_response_code(404);
+    return;
+}
 if (str_starts_with($uri, '/gemini/')) {
     if (($_SERVER['HTTP_X_GOOG_API_KEY'] ?? '') !== 'test-gemini-key') {
         http_response_code(401);

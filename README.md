@@ -2,7 +2,7 @@
 
 One page showing ZUSE, CLU and TRON: array, parity history, SMART disk health, UPS status,
 CPU and memory, Docker and VMs, shares, system logs, and notifications. Supports Docker
-controls (start/stop/restart, one-click updates, bulk recovery, dead removal, live log viewer
+controls (start/stop/restart, one-click updates, bulk recovery, stopped and dead container removal, live log viewer
 with AI diagnosis), VM controls, parity check controls, bulk notification dismissal with
 auto AI triage (Gemini or Claude), live graphing with 5m/15m/1h/24h server-side
 history, an in-app audit log viewer, and alerting with snooze, desktop notifications, and
@@ -24,7 +24,7 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
    - Read: Array, Disk, Docker, Info, Notifications, Share, VMs (optional: Logs, UPS, Flash, Plugins)
    - For plugin updates only (see below): Config read and update
    - Update: Docker (start/stop/restart/update/autostart), Notifications (dismiss / bulk dismiss), VMs (start/stop/pause/resume/reboot/reset/force stop), Array (parity check controls)
-   - Delete: Docker (remove dead containers)
+   - Delete: Docker (remove stopped and dead containers)
 2. **Login**: `php tools/setup-login.php` creates `app/config.php`, stores a password hash and
    prints a key to add to your authenticator app.
 3. **Config**: paste each API key into `app/config.php`. List containers under `protected`
@@ -78,6 +78,13 @@ dashboard lists. Leave the permission off if that is not acceptable.
   slow SMART/optional scopes cache for 10 minutes (`slow-cache.php`). CPU temperature and power
   come from the CPU package readings and disk temps from fast array queries; the slow sensor query
   runs (at most every 60 seconds, cached in `temp-cache.php`) only when either is missing.
+- **GPUs (optional)**: usage, memory and temperature graphs and a table with fan speed, read from
+  Glances (v3 or v4, without a password unless it is part of the address). Set `glances_url` on a
+  server. In Unraid's Glances template use the `ubuntu-` image (for example
+  `nicolargo/glances:ubuntu-3.4.0.5-full`; the Alpine one reported no cards), add
+  `--runtime=nvidia` to Extra Parameters and the variables `NVIDIA_VISIBLE_DEVICES=all` and
+  `NVIDIA_DRIVER_CAPABILITIES=all`; the NVIDIA driver plugin is required. Intel graphics are not
+  reported.
 - **Containers**: the eight busiest containers per server by CPU or memory, each with its recent
   history, and a table of every running container with network and disk totals. CPU is a share of
   one thread, so it can pass 100%. Readings are collected at most every 50 seconds over the API's

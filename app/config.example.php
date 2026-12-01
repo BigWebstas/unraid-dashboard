@@ -116,6 +116,9 @@ return [
         // ',
     ],
 
+    // GPU graphs: give a server 'glances_url' => 'http://tower:61208' (a Glances container with
+    // access to the cards; the Unraid API reports no GPU readings).
+
     // Container statistics use a websocket at the same address; 'ws_url' overrides it if a proxy
     // serves websockets somewhere else.
     'servers' => [

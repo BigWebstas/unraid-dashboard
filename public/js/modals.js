@@ -1,5 +1,5 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request, debounce, skeletonLines } from './dom.js?v=1.12.0';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request, debounce, skeletonLines } from './dom.js?v=1.13.0';
 
 export function initModals(ctx) {
   // Confirm dialog

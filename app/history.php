@@ -276,7 +276,7 @@ function record_hourly_metrics(array $bucket, int $nowMs): void
                     }
                     if (!isset($cur[$key])) {
                         $cur[$key] = $value;
-                    } elseif ($key === 'cpu_temp' || $key === 'disk_temp') {
+                    } elseif (str_ends_with((string) $key, '_temp')) {
                         $cur[$key] = max($cur[$key], $value);
                     } else {
                         $cur[$key] = round(($cur[$key] * $hours[$i]['n'] + $value * $n) / $total, 1);
