@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.11.1';
-import { rowMenu } from './ui.js?v=1.11.1';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.12.0';
+import { rowMenu } from './ui.js?v=1.12.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
@@ -167,6 +167,21 @@ function upsCard(s, devices, ctx) {
         cells: [u.name || u.model || 'UPS', u.status || '–', u.battery?.chargeLevel !== undefined ? `${u.battery.chargeLevel}%` : '–', durationText(u.battery?.estimatedRuntime), u.power?.loadPercentage !== undefined ? `${u.power.loadPercentage}%${watts}` : '–'],
       };
     })));
+}
+
+// New plugin versions Unraid has announced; only listed plugins can be installed from here.
+function pluginUpdateCard(s, updates, ctx) {
+  const rows = updates.map(p => {
+    let action = el('span', 'muted', p.updatable ? 'update in Unraid' : 'no address listed');
+    if (p.updatable && !ctx.readOnly) {
+      action = el('button', 'small', 'Update');
+      action.type = 'button';
+      action.setAttribute('aria-label', `Update ${p.name} on ${s.name}`);
+      action.addEventListener('click', () => ctx.updatePlugin(s, p));
+    }
+    return { key: p.name, cells: [p.name, p.version, action] };
+  });
+  return sec(ctx, s, 'plugin-updates', 'Plugin updates', `${updates.length} available`, false, table(['Plugin', 'New version', ''], rows));
 }
 
 const DANGER = new Set(['remove_dead', 'vm_force_stop', 'vm_reset']);
@@ -669,6 +684,7 @@ export function serverCard(s, ctx) {
     add(sec(ctx, s, 'plugins', 'Plugins', String(d.plugins.length), false,
       table(['Plugin', 'Version'], d.plugins.map(p => ({ key: p.name, cells: [p.name, p.version || '–'] })))));
   }
+  if (s.plugin_updates?.length && !only) add(pluginUpdateCard(s, s.plugin_updates, ctx));
   if (s.history) {
     add(capacityCard(s, s.history.capacity || [], ctx));
     add(availabilityCard(s, s.history.availability, ctx));

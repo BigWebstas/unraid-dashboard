@@ -107,6 +107,15 @@ return [
     // One API key per server (Unraid: Settings > Management Access > API Keys).
     // 'protected' containers and 'protected_vms' can be viewed but never controlled from the page.
     // A server may override any threshold above for itself, e.g. 'alerts' => ['cpu_temp_warn' => 85].
+    // Optional one-click plugin updates. A plugin installs with root access, so only addresses
+    // listed here can be installed, one "name https://....plg" per line for each server key. The
+    // API key also needs Config: Read and Config: Update. See README for a command that prints them.
+    'plugin_urls' => [
+        // 'zuse' => '
+        //     community.applications https://raw.githubusercontent.com/unraid/community.applications/master/plugins/community.applications.plg
+        // ',
+    ],
+
     // Container statistics use a websocket at the same address; 'ws_url' overrides it if a proxy
     // serves websockets somewhere else.
     'servers' => [

@@ -28,6 +28,7 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
   'ai'=>['provider'=>'gemini','api_key'=>'test-gemini-key','base_url'=>'http://127.0.0.1:${MOCK}/gemini'],
   'embed'=>['token'=>'${TOKEN}','read_only'=>false,'frame_ancestors'=>[]],
   'cortex'=>['url'=>'http://127.0.0.1:${MOCK}','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
+  'plugin_urls'=>['a'=>['tailscale'=>'https://example.test/tailscale.plg']],
   'servers'=>[
     'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','ws_url'=>'http://127.0.0.1:${STATS}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
     'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],'alerts'=>['cpu_temp_warn'=>60]],
@@ -274,7 +275,7 @@ async function tests() {
 
   const parityHist = `[...document.querySelectorAll('details')].find(d => d.querySelector('summary')?.textContent.startsWith('Parity history'))`;
   ok('old parity errors do not flag the section', await eventually(`(() => { const d = ${parityHist}; return !d.querySelector('summary .badge.bad') && d.querySelectorAll('tr.bad').length === 1; })()`));
-  const parityRule = await js(`import('./js/cards.js?v=1.11.1').then(m => {
+  const parityRule = await js(`import('./js/cards.js?v=1.12.0').then(m => {
     const run = (day, status, errors = 0) => ({ date: '2026-01-' + day + 'T00:00:00Z', status, errors });
     const count = h => m.currentParityProblems(h).length;
     return [
@@ -286,6 +287,15 @@ async function tests() {
     ].join();
   })`);
   ok('parity problems since the last completed check', parityRule === '0,1,1,1,0', parityRule);
+
+  const card = `document.querySelector('#server-a')`;
+  const plugSec = `[...${card}.querySelectorAll('details')].find(d => d.querySelector('summary').textContent.startsWith('Plugin updates'))`;
+  ok('plugin updates listed', await eventually(`(() => { const d = ${plugSec}; return d && d.querySelectorAll('button').length === 1 && d.textContent.includes('unlisted.tool') && d.textContent.includes('no address listed'); })()`));
+  await js(`(() => { const d = ${plugSec}; d.open = true; d.querySelector('button').click(); })()`);
+  ok('plugin update asks first', await js(`document.querySelector('#confirm').open && document.querySelector('#confirm-text').textContent.includes('root access')`));
+  await click(Q('#confirm-yes'));
+  ok('installer output shown as text', await eventually(`document.querySelector('#plugin-meta').textContent === 'Update installed' && document.querySelector('#plugin-body').textContent.includes('<img src=x>') && !document.querySelector('#plugin-body img')`));
+  await click(Q('#plugin-close'));
 
   // Jumping from the summary and alerts
   await js(`localStorage.removeItem('unraid-open-sections')`);

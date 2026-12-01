@@ -241,6 +241,24 @@ if (($_SERVER['HTTP_X_API_KEY'] ?? '') !== 'test-key') {
     return;
 }
 $q = json_decode(file_get_contents('php://input'), true)['query'];
+// Plugin installs: one tracked operation that has already finished.
+$plgOp = ['url' => 'https://example.test/tailscale.plg', 'status' => 'SUCCEEDED', 'output' => ['plugin: downloading', 'plugin: tailscale installed <img src=x>']];
+if (str_contains($q, 'installPlugin')) {
+    $in = json_decode(file_get_contents('php://input'), true)['variables']['input'] ?? [];
+    if ($log = getenv('MOCK_WEBHOOK_LOG')) {
+        file_put_contents("$log.plugins", json_encode($in, JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
+    }
+    echo json_encode(['data' => ['unraidPlugins' => ['installPlugin' => ['id' => 'op-1', 'status' => 'RUNNING']]]]);
+    return;
+}
+if (str_contains($q, 'pluginInstallOperations')) {
+    echo json_encode(['data' => ['pluginInstallOperations' => []]]);
+    return;
+}
+if (str_contains($q, 'pluginInstallOperation(')) {
+    echo json_encode(['data' => ['pluginInstallOperation' => $plgOp]]);
+    return;
+}
 if (str_starts_with($q, 'mutation') && str_contains($q, 'archive')) {
     echo json_encode(['data' => ['ok' => true]]);
     return;
@@ -358,6 +376,8 @@ $data = match (true) {
     str_contains($q, 'shares') => ['shares' => [['name' => 'media', 'free' => 8500000000, 'used' => 21000000000]]],
     default => ['notifications' => ['overview' => ['unread' => ['info' => 1, 'warning' => 1, 'alert' => 0, 'total' => 2]],
         'list' => [['id' => 'n:1', 'title' => 'Disk', 'subject' => 'disk2 read errors', 'description' => '3 errors', 'importance' => 'WARNING', 'timestamp' => null],
-            ['id' => 'n:2', 'title' => 'Unraid SMART health [197]', 'subject' => 'Warning: current pending sector is 8', 'description' => 'ST4000 (sdb)', 'importance' => 'WARNING', 'timestamp' => null]]]],
+            ['id' => 'n:2', 'title' => 'Unraid SMART health [197]', 'subject' => 'Warning: current pending sector is 8', 'description' => 'ST4000 (sdb)', 'importance' => 'WARNING', 'timestamp' => null],
+            ['id' => 'n:3', 'title' => 'Plugin - tailscale [2026.11.21]', 'subject' => 'Notice [MOCK] - Version update 2026.11.21', 'description' => 'A new version of tailscale is available', 'importance' => 'INFO', 'timestamp' => null],
+            ['id' => 'n:4', 'title' => 'Plugin - unlisted.tool [2026.11.01]', 'subject' => 'Notice [MOCK] - Version update 2026.11.01', 'description' => 'A new version is available', 'importance' => 'INFO', 'timestamp' => null]]]],
 };
 echo json_encode(['data' => $data]);

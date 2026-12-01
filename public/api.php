@@ -4,6 +4,7 @@ require __DIR__ . '/path.php';
 require APP_DIR . '/lib.php';
 require APP_DIR . '/unraid.php';
 require APP_DIR . '/containers.php';
+require APP_DIR . '/plugins.php';
 require APP_DIR . '/alerts.php';
 require APP_DIR . '/ai.php';
 require APP_DIR . '/cortex.php';
@@ -304,7 +305,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $ai = ai_config();
     $cortex = cortex_config();
     $snap = status_all_cached($servers, $cachedOnly, $force, $refreshSlow);
-    $status = attach_cached_triage($snap['servers'], $ai);
+    $status = attach_plugin_updates(attach_cached_triage($snap['servers'], $ai));
     $cfg = alert_config();
     $rawAlerts = evaluate_alerts($status, $cfg);
     if (!$snap['cached']) {
@@ -555,6 +556,23 @@ if ($action === 'ai_diagnose_logs' || $action === 'ai_diagnose_syslog') {
     [$status, $result] = diagnose_logs_with_ai($servers[$key]['name'], $target, $logText);
     if ($status !== 200) {
         fail($status, is_string($result) ? $result : 'AI log diagnosis failed');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($action === 'plugin_update' || $action === 'plugin_status') {
+    set_time_limit(150);
+    $plugin = is_string($in['plugin'] ?? null) ? $in['plugin'] : '';
+    if (!isset($servers[$key]) || $plugin === '') {
+        fail(400, 'Bad request');
+    }
+    [$status, $result] = $action === 'plugin_update'
+        ? plugin_update($servers[$key], $key, $plugin)
+        : plugin_status($servers[$key], $key, $plugin, $id);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'Plugin update failed');
     }
     header('Content-Type: application/json');
     echo json_encode($result);

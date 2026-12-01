@@ -22,6 +22,7 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
 1. **API key on each server**: Settings > Management Access > API Keys > Create.
    Do not use the Admin role. Grant custom permissions only:
    - Read: Array, Disk, Docker, Info, Notifications, Share, VMs (optional: Logs, UPS, Flash, Plugins)
+   - For plugin updates only (see below): Config read and update
    - Update: Docker (start/stop/restart/update/autostart), Notifications (dismiss / bulk dismiss), VMs (start/stop/pause/resume/reboot/reset/force stop), Array (parity check controls)
    - Delete: Docker (remove dead containers)
 2. **Login**: `php tools/setup-login.php` creates `app/config.php`, stores a password hash and
@@ -41,6 +42,29 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
    auto AI triage, headless webhooks) and `UnraidDashboard-Digest` (daily 07:30 AI Fleet
    Health Digest). On Linux, schedule `php tools/poll.php --quiet` (every 1m) and
    `php tools/poll.php --digest --quiet` (daily) via cron.
+
+## Plugin updates (optional)
+
+Each server card lists the plugins Unraid has announced a new version of (from its unread
+notifications, newest 40, so an update applied elsewhere stays listed until dismissed). To add
+**Update** buttons:
+
+1. On each server, open a terminal and print the addresses its plugins were installed from:
+
+   ```bash
+   for f in /boot/config/plugins/*.plg; do u=$(plugin pluginURL "$f") || continue; n=$(plugin name "$f"); echo "${n:-$(basename "$f" .plg)} $u"; done
+   ```
+
+2. Check the output, then paste it under that server's key in `plugin_urls` in `app/config.php`
+   (see `config.example.php`). Only `https` addresses ending in `.plg` are accepted, and a plugin
+   installed later needs adding.
+3. Grant that server's API key **Config: Read** and **Config: Update**.
+
+A button asks for confirmation, installs the listed address without `forced` (so Unraid refuses
+the same or an older version), shows the installer output and dismisses the update notification on
+success. Read-only embeds have no buttons. **Security:** with Config: Update, anyone holding that
+API key can install any plugin, with root access, and change other configuration, whatever this
+dashboard lists. Leave the permission off if that is not acceptable.
 
 ## Graphs, Alerting & AI
 

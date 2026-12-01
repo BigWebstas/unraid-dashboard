@@ -1,10 +1,10 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.11.1';
-import { initModals } from './js/modals.js?v=1.11.1';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.11.1';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.11.1';
-import { initCortexNavigator } from './js/cortex.js?v=1.11.1';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.11.1';
+import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.12.0';
+import { initModals } from './js/modals.js?v=1.12.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.12.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.12.0';
+import { initCortexNavigator } from './js/cortex.js?v=1.12.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.12.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -228,7 +228,7 @@ function jumpToAlert(a) {
   jumpTo(a.server, ALERT_SECTION[a.kind]);
 }
 
-const modals = initModals({ csrf, say, act, postAction, getAiInfo: () => aiInfo });
+const modals = initModals({ csrf, say, act, postAction, refresh: () => load(true), getAiInfo: () => aiInfo });
 const cortexNav = initCortexNavigator(document.getElementById('cortex'), {
   csrf,
   readOnly: isReadOnly,
@@ -261,6 +261,7 @@ const sharedCtx = {
   openLogs: modals.openLogs,
   openSyslogs: modals.openSyslogs,
   openContainerDetails: modals.openContainerDetails,
+  updatePlugin: modals.updatePlugin,
   act,
   actGlobal,
   postAction,

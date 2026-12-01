@@ -1128,7 +1128,9 @@ function probe_server_scopes(array $servers): array
         if (empty($s['api_key'])) {
             continue;
         }
-        foreach ($probes as $scope => $q) {
+        // Only asked of servers set up for plugin updates.
+        $own = empty(config()['plugin_urls'][$key]) ? [] : ['plugin updates' => '{ pluginInstallOperations { id } }'];
+        foreach ($probes + $own as $scope => $q) {
             $jobs["$key|$scope"] = [$s, $q, 8];
         }
     }

@@ -53,7 +53,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.11.1">
+<link rel="stylesheet" href="style.css?v=1.12.0">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
@@ -170,6 +170,16 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   <div id="cd-actions" class="row-actions"></div>
   <div id="cd-body" class="cd-body">Loading…</div>
 </dialog>
+<dialog id="plugin-dialog" class="logs-dialog" aria-labelledby="plugin-title">
+  <div class="logs-head">
+    <div>
+      <h2 id="plugin-title">Plugin update</h2>
+      <span id="plugin-meta" class="muted" role="status"></span>
+    </div>
+    <button type="button" id="plugin-close">Close</button>
+  </div>
+  <pre id="plugin-body" class="logs-body"></pre>
+</dialog>
 <dialog id="ai-dialog" class="logs-dialog">
   <div class="logs-head">
     <div>
@@ -212,8 +222,8 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.11.1"></script>
-<script type="module" src="app.js?v=1.11.1"></script></script>
+<script src="charts.js?v=1.12.0"></script>
+<script type="module" src="app.js?v=1.12.0"></script></script>
 <?php else: ?>
 <main class="login">
   <form method="post">

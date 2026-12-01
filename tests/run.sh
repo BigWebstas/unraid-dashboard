@@ -30,6 +30,11 @@ cat >"$T/config.php" <<EOF
         'read_only'=>false,
         'frame_ancestors'=>['https://ha.example.com'],
     ],
+    'plugin_urls'=>['a'=>"
+        tailscale https://example.test/tailscale.plg
+        insecure http://example.test/insecure.plg
+        script https://example.test/script.sh
+    "],
     'summary'=>['token'=>'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'],
     'cortex'=>['url'=>'http://127.0.0.1:8791','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
     'servers'=>[
@@ -109,7 +114,19 @@ WH_COUNT_2=$(wc -l < "$T/webhooks.log" 2>/dev/null || echo 0)
 
 act() { c -H "X-CSRF-Token: $1" -d "{\"server\":\"a\",\"id\":\"$2\",\"action\":\"$3\"}" $U/api.php; }
 post() { c -H "X-CSRF-Token: $1" -d "$2" $U/api.php; }
+check "plugin updates listed" "$S" '"plugin_updates":[{"name":"tailscale","version":"2026.11.21","updatable":true},{"name":"unlisted.tool","version":"2026.11.01","updatable":false}]'
+[[ "$S" != *example.test/tailscale* ]] && echo "ok   plugin addresses not sent to browser" || { echo "FAIL plugin address sent"; fails=1; }
+check "only https .plg addresses accepted" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/plugins.php"; echo implode(",",array_keys(plugin_urls("a"))),"|",count(plugin_urls("b"));')" 'tailscale|0'
 check "csrf enforced" "$(act bad a:3 stop)" "Bad token"
+plug() { post "$TOKEN" "{\"server\":\"a\",\"action\":\"$1\",\"plugin\":\"$2\",\"id\":\"${3:-}\",\"url\":\"https://evil.test/x.plg\"}"; }
+check "unlisted plugin refused" "$(plug plugin_update unlisted.tool)" "No approved address"
+check "insecure plugin address refused" "$(plug plugin_update insecure)" "No approved address"
+check "plugin update needs csrf" "$(post bad '{"server":"a","action":"plugin_update","plugin":"tailscale"}')" "Bad token"
+check "plugin update started" "$(plug plugin_update tailscale)" '{"operation":"op-1"}'
+check "only the listed address is installed, unforced" "$(cat "$T/webhooks.log.plugins")" '{"url":"https://example.test/tailscale.plg","name":"tailscale","forced":false}'
+[[ "$(wc -l <"$T/webhooks.log.plugins")" == 1 ]] && echo "ok   one install requested" || { echo "FAIL extra installs"; fails=1; }
+check "plugin progress" "$(plug plugin_status tailscale op-1)" '"status":"SUCCEEDED"'
+check "plugin update audited" "$(c "$U/api.php?view=audit")" "plugin_update server=MOCK plugin=tailscale"
 check "stop" "$(act "$TOKEN" a:3 stop)" "plex: stop done"
 check "restart fallback" "$(act "$TOKEN" a:3 restart)" "plex: restart done"
 check "protected refused" "$(act "$TOKEN" a:1 stop)" "cortex is protected"
@@ -224,6 +241,7 @@ check "summary needs a token" "$(curl -s "$U/api.php?view=summary")" "Invalid to
 cp "$T/auth-state.bak" "$T/data/auth-state.php"
 sed -i "s|'read_only'=>false|'read_only'=>true|" "$T/config.php"
 sleep 3
+check "embed read_only blocks plugin updates" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","action":"plugin_update","plugin":"tailscale"}' $U/api.php)" "Read-only embed token"
 check "embed read_only blocks post" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","id":"a:3","action":"stop"}' $U/api.php)" "Read-only embed token"
 check "embed read_only allows get" "$(curl -s -H "X-Auth-Token: $EMB_TOK" "$U/api.php?cached=1")" '"read_only":true'
 sed -i "s|'read_only'=>true|'read_only'=>false|" "$T/config.php"

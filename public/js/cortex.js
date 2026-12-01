@@ -1,5 +1,5 @@
 'use strict';
-import { el, debounce, highlightText, safeHttpUrl, skeletonLines, request } from './dom.js?v=1.11.1';
+import { el, debounce, highlightText, safeHttpUrl, skeletonLines, request } from './dom.js?v=1.12.0';
 
 const CRIT_SEVS = new Set(['emerg', 'emergency', 'alert', 'crit', 'critical', 'err', 'error']);
 

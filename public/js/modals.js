@@ -1,5 +1,5 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request, debounce, skeletonLines } from './dom.js?v=1.11.1';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request, debounce, skeletonLines } from './dom.js?v=1.12.0';
 
 export function initModals(ctx) {
   // Confirm dialog
@@ -12,6 +12,77 @@ export function initModals(ctx) {
     yes.className = danger ? 'danger solid' : 'primary';
     yes.onclick = () => { dialog.close(); onYes(); };
     dialog.showModal();
+  }
+
+  // Plugin update: confirm, install, then follow the installer's output.
+  const pluginDialog = document.getElementById('plugin-dialog');
+  const pluginTitle = document.getElementById('plugin-title');
+  const pluginMeta = document.getElementById('plugin-meta');
+  const pluginBody = document.getElementById('plugin-body');
+  document.getElementById('plugin-close').addEventListener('click', () => pluginDialog.close());
+  let pluginRun = null;
+
+  const pluginPost = body => request('api.php', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': ctx.csrf },
+    body: JSON.stringify(body),
+  });
+
+  async function runPluginUpdate(s, p) {
+    const label = `${p.name} on ${s.name}`;
+    pluginRun = label;
+    pluginTitle.textContent = `Updating ${label}`;
+    pluginMeta.textContent = 'Starting…';
+    pluginMeta.className = 'muted';
+    pluginBody.textContent = '';
+    pluginDialog.showModal();
+    // Closing the dialog leaves the install running, so the result is also announced.
+    const finish = (text, bad) => {
+      pluginMeta.textContent = text;
+      pluginMeta.className = bad ? 'bad' : 'muted';
+      pluginRun = null;
+      ctx.say(`${label}: ${text}`, bad);
+      ctx.refresh();
+    };
+    let operation;
+    try {
+      ({ operation } = await pluginPost({ action: 'plugin_update', server: s.key, plugin: p.name }));
+    } catch (e) {
+      finish(e.message, true);
+      return;
+    }
+    pluginMeta.textContent = 'Installing…';
+    const deadline = Date.now() + 6 * 60 * 1000;
+    let misses = 0;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 2000));
+      try {
+        const r = await pluginPost({ action: 'plugin_status', server: s.key, plugin: p.name, id: operation });
+        misses = 0;
+        if (r.output.length) {
+          pluginBody.textContent = r.output.join('\n');
+          pluginBody.scrollTop = pluginBody.scrollHeight;
+        }
+        if (r.status === 'SUCCEEDED') return finish('Update installed', false);
+        if (r.status === 'FAILED') return finish('Update failed. See the installer output.', true);
+        if (r.status === 'UNKNOWN') return finish('The server no longer reports this install. Check its Plugins page.', true);
+      } catch (e) {
+        // The server's API can restart while a plugin installs.
+        if (++misses >= 15) return finish(`Lost contact: ${e.message}. Check the server's Plugins page.`, true);
+        pluginMeta.textContent = 'Waiting for the server…';
+      }
+    }
+    return finish('Still running after 6 minutes. Check the server\u2019s Plugins page.', true);
+  }
+
+  function updatePlugin(s, p) {
+    if (pluginRun) {
+      ctx.say(`Wait for the update of ${pluginRun} to finish`, true);
+      pluginDialog.showModal();
+      return;
+    }
+    ask(`Install ${p.name} ${p.version} on ${s.name}? The plugin installer runs with full root access. The update notification is dismissed if it succeeds.`,
+      () => runPluginUpdate(s, p), { verb: 'Update plugin' });
   }
 
   // Container & system logs modal
@@ -537,5 +608,5 @@ export function initModals(ctx) {
   document.getElementById('health-refresh').addEventListener('click', loadHealth);
   healthDialog.addEventListener('click', e => { if (e.target === healthDialog) healthDialog.close(); });
 
-  return { ask, openLogs, openSyslogs, openContainerDetails };
+  return { ask, openLogs, openSyslogs, openContainerDetails, updatePlugin };
 }
