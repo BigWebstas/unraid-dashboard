@@ -338,14 +338,15 @@ $data = match (true) {
     ]]],
     str_contains($q, 'docker') => ['docker' => [
         'containers' => [
-            ['id' => 'a:1', 'names' => ['/cortex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 3 days (unhealthy)', 'autoStart' => true, 'webUiUrl' => 'http://192.168.1.140:3100/', 'isUpdateAvailable' => true],
+            ['id' => 'a:1', 'hostConfig' => ['networkMode' => 'bridge'], 'names' => ['/cortex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 3 days (unhealthy)', 'autoStart' => true, 'webUiUrl' => 'http://192.168.1.140:3100/', 'isUpdateAvailable' => true],
             ['id' => 'a:2', 'names' => ['/<img src=x onerror=alert(1)>'], 'image' => 'x', 'state' => 'EXITED', 'status' => 'Exited (1)', 'autoStart' => true, 'webUiUrl' => 'javascript:alert(1)', 'isUpdateAvailable' => false],
-            ['id' => 'a:3', 'names' => ['/plex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 2 hours (unhealthy)', 'autoStart' => true, 'webUiUrl' => 'http://192.168.1.140:32400/', 'isUpdateAvailable' => true],
+            ['id' => 'a:3', 'hostConfig' => ['networkMode' => 'bridge'], 'names' => ['/plex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 2 hours (unhealthy)', 'autoStart' => true, 'webUiUrl' => 'http://192.168.1.140:32400/', 'isUpdateAvailable' => true],
             ['id' => 'a:4', 'names' => ['/zombie'], 'image' => 'x', 'state' => 'EXITED', 'status' => 'Dead', 'autoStart' => true, 'webUiUrl' => null, 'isUpdateAvailable' => false],
         ],
         'portConflicts' => [
             'lanPorts' => [['lanIpPort' => '192.168.1.140:8080', 'containers' => [['name' => 'app1'], ['name' => 'app2']]]],
-            'containerPorts' => [],
+            // The same internal port on two separate bridge containers is not a conflict.
+            'containerPorts' => [['privatePort' => 3000, 'type' => 'TCP', 'containers' => [['id' => 'a:1', 'name' => 'cortex'], ['id' => 'a:3', 'name' => 'plex']]]],
         ],
     ]],
     str_contains($q, 'vms') => ['vms' => ['domains' => [

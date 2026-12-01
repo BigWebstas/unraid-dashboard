@@ -16,8 +16,8 @@ const SECTIONS = [
     'ups'            => '{ upsDevices { id name model status battery { chargeLevel estimatedRuntime health } power { loadPercentage currentPower nominalPower } } }',
     'flash'          => '{ flash { id vendor product } }',
     'plugins'        => '{ plugins { name version } }',
-    'docker'         => '{ docker { containers { id names image state status autoStart webUiUrl isUpdateAvailable }
-        portConflicts { lanPorts { lanIpPort containers { name } } containerPorts { privatePort type containers { name } } } } }',
+    'docker'         => '{ docker { containers { id names image state status autoStart webUiUrl isUpdateAvailable hostConfig { networkMode } }
+        portConflicts { lanPorts { lanIpPort containers { name } } containerPorts { privatePort type containers { id name } } } } }',
     'vms'            => '{ vms { domains { id name state } } }',
     'shares'         => '{ shares { name free used } }',
     'notifications'  => '{ notifications { overview { unread { info warning alert total } }
@@ -643,6 +643,10 @@ function status_all(array $servers, bool $refreshSlow = false): array
             }
             unset($c);
         }
+        if (isset($s['sections']['docker']['portConflicts']['containerPorts'])) {
+            $s['sections']['docker']['portConflicts']['containerPorts'] = shared_port_conflicts(
+                $s['sections']['docker']['portConflicts']['containerPorts'], $s['sections']['docker']['containers'] ?? []);
+        }
         $protectedVms = array_map('strtolower', $servers[$key]['protected_vms'] ?? []);
         if (isset($s['sections']['vms']['domains'])) {
             foreach ($s['sections']['vms']['domains'] as &$v) {
@@ -746,6 +750,68 @@ function invalidate_status_cache(bool $includeSlow = false): void
             $c['servers'] = [];
         });
     }
+}
+
+/**
+ * The API reports every container port number used more than once, but containers with their own
+ * network can all listen on the same one. Keep only containers that share a network: those on the
+ * host's, or joined to another container's. Anything whose network is unknown is kept.
+ */
+function shared_port_conflicts(array $conflicts, array $containers): array
+{
+    $byId = [];
+    $byName = [];
+    foreach ($containers as $c) {
+        $byId[(string) ($c['id'] ?? '')] = $c;
+        $byName[container_name($c)] = $c;
+    }
+    $find = function (string $ref) use ($byId, $byName): ?array {
+        $ref = ltrim($ref, '/');
+        if (isset($byName[strtolower($ref)])) {
+            return $byName[strtolower($ref)];
+        }
+        foreach ($byId as $id => $c) {
+            $own = substr((string) strrchr(":$id", ':'), 1);
+            if ($ref !== '' && ($id === $ref || str_starts_with($own, $ref))) {
+                return $c;
+            }
+        }
+        return null;
+    };
+    // Which network a container listens on; null when that cannot be told.
+    $network = function (?array $c) use ($find): ?string {
+        for ($hops = 0; $c !== null && $hops < 5; $hops++) {
+            $mode = (string) ($c['hostConfig']['networkMode'] ?? '');
+            if ($mode === '') {
+                return null;
+            }
+            if (!str_starts_with($mode, 'container:')) {
+                return $mode === 'host' ? 'host' : 'own:' . ($c['id'] ?? '');
+            }
+            $c = $find(substr($mode, 10));
+        }
+        return null;
+    };
+    $real = [];
+    foreach ($conflicts as $conflict) {
+        $groups = [];
+        $unknown = false;
+        foreach ($conflict['containers'] ?? [] as $member) {
+            $net = $network($find((string) ($member['id'] ?? '')) ?? $find((string) ($member['name'] ?? '')));
+            $unknown = $unknown || $net === null;
+            $groups[$net ?? ''][] = $member;
+        }
+        if ($unknown) {
+            $real[] = $conflict;
+            continue;
+        }
+        foreach ($groups as $members) {
+            if (count($members) > 1) {
+                $real[] = ['containers' => $members] + $conflict;
+            }
+        }
+    }
+    return $real;
 }
 
 function container_name(array $c): string
