@@ -268,6 +268,19 @@ async function tests() {
   const gpuChart = title => `[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === '${title}')`;
   ok('a graph line per GPU, the second dashed', await eventually(`(() => { const c = ${gpuChart('GPU usage')}; return !c.hidden && c.querySelectorAll('.legend-btn').length === 2 && c.querySelectorAll('.key.alt').length === 1 && c.querySelector('.legend').textContent.includes('MOCK Quadro P620 12%'); })()`));
   ok('GPU table', await eventually(`(() => { const t = document.querySelector('.chart.gpus').textContent; return t.includes('Quadro M2000') && t.includes('73%') && t.includes('69°C') && t.includes('59%'); })()`));
+  // Graph categories: all under headings, or one group alone, remembered between visits.
+  const groupsShown = `[...document.querySelectorAll('#charts .chart-group')].filter(g => !g.hidden).map(g => g.dataset.category).join()`;
+  const captions = cat => `[...document.querySelectorAll('#charts .chart-group[data-category="${cat}"] figcaption')].map(n => n.textContent).join('|')`;
+  ok('all graphs are grouped under headings', await js(`${groupsShown} === 'usage,temperature,network,containers' && [...document.querySelectorAll('.group-title')].every(h => getComputedStyle(h).display !== 'none')`));
+  ok('temperature group holds the temperature graphs', await js(`${captions('temperature')} === 'Hottest disk temp|CPU temperature|GPU temperature'`));
+  ok('network group holds throughput and transmission graphs', await js(`${captions('network')} === 'Network RX (in)|Network TX (out)|Dropped packets|Network errors|Busiest link use|Network interfaces (now)'`));
+  ok('usage group holds CPU, memory and GPU graphs', await js(`${captions('usage')}.includes('CPU usage') && ${captions('usage')}.includes('Memory breakdown') && ${captions('usage')}.includes('GPU usage') && !${captions('usage')}.includes('temp')`));
+  await click(Q('#category button[data-category="temperature"]'));
+  ok('one category alone', await js(`${groupsShown} === 'temperature' && document.querySelector('#category button[aria-pressed="true"]').dataset.category === 'temperature' && [...document.querySelectorAll('.group-title')].every(h => getComputedStyle(h).display === 'none')`));
+  ok('category choice is remembered', await js(`localStorage.getItem('unraid-graph-view') === 'temperature'`));
+  await click(Q('#category button[data-category="all"]'));
+  ok('all categories again', await js(`${groupsShown} === 'usage,temperature,network,containers'`));
+
   const containerNames = `[...document.querySelectorAll('.container-row .container-name')].map(n => n.textContent).join()`;
   ok('busiest containers by CPU', await eventually(`${containerNames} === 'plex,cortex' && document.querySelector('.container-row strong').textContent === '251%' && document.querySelectorAll('.container-row path.line').length === 2`));
   await click(Q('.measure button:last-child'));
@@ -278,7 +291,7 @@ async function tests() {
 
   const parityHist = `[...document.querySelectorAll('details')].find(d => d.querySelector('summary')?.textContent.startsWith('Parity history'))`;
   ok('old parity errors do not flag the section', await eventually(`(() => { const d = ${parityHist}; return !d.querySelector('summary .badge.bad') && d.querySelectorAll('tr.bad').length === 1; })()`));
-  const parityRule = await js(`import('./js/cards.js?v=1.13.0').then(m => {
+  const parityRule = await js(`import('./js/cards.js?v=1.14.0').then(m => {
     const run = (day, status, errors = 0) => ({ date: '2026-01-' + day + 'T00:00:00Z', status, errors });
     const count = h => m.currentParityProblems(h).length;
     return [

@@ -1,6 +1,6 @@
 'use strict';
 // Live CPU, memory, power, network, temperature and container graphs backed by server-side history.
-function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
+function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHost) {
   const EVERY = 5000;
   const CONTAINERS_EVERY = 30000;
   const TOP = 8;
@@ -88,6 +88,22 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
   const gapMs = () => windowSec > 86400 ? 150 * 60 * 1000 : windowSec <= 900 ? 90000 : windowSec <= 3600 ? 150000 : 15 * 60 * 1000;
   const windowMs = () => windowSec * 1000;
 
+  // Graphs are grouped by what they measure; each group has its own grid and can be shown alone.
+  const CATEGORIES = [['usage', 'Usage'], ['temperature', 'Temperatures'], ['network', 'Network'], ['containers', 'Containers']];
+  const groups = Object.fromEntries(CATEGORIES.map(([id, title]) => {
+    const grid = node('div', 'chart-grid');
+    const section = node('section', 'chart-group', node('h3', 'group-title', title), grid);
+    section.dataset.category = id;
+    section.setAttribute('aria-label', title);
+    host.append(section);
+    return [id, { section, grid }];
+  }));
+  let into = host;
+  const inGroup = (id, make) => { into = groups[id].grid; return make(); };
+  let view = 'all';
+  try { view = localStorage.getItem('unraid-graph-view') || 'all'; } catch { /* ignore */ }
+  if (view !== 'all' && !groups[view]) view = 'all';
+
   let charts = [];
   const syncHoverAll = () => { for (const c of charts) c.drawHover(); };
 
@@ -165,7 +181,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     const details = node('details', '', node('summary', '', 'Data table'), table);
     const status = node('p', 'muted', 'Collecting samples…');
     const figure = node('figure', 'chart', node('figcaption', '', title), legend, node('div', 'plot', plot, tip), status, details);
-    host.append(figure);
+    into.append(figure);
 
     const items = new Map();
     const shownSeries = () => seriesOf().filter(x => !hidden.has(x.server));
@@ -346,7 +362,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     const table = node('div', 'scroll');
     const details = node('details', '', node('summary', '', 'Data table'), table);
     const status = node('p', 'muted', 'Collecting samples…');
-    host.append(node('figure', 'chart stacked', node('figcaption', '', title), legend, body, status, details));
+    into.append(node('figure', 'chart stacked', node('figcaption', '', title), legend, body, status, details));
 
     const HH = 64, TOP = 4, BASE = HH - 4;
     const rows = new Map();
@@ -460,7 +476,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
   function coreMap() {
     const body = node('div', 'cores');
     const status = node('p', 'muted', 'Collecting samples…');
-    host.append(node('figure', 'chart core-map', node('figcaption', '', 'Per-core load (now)'), body, status));
+    into.append(node('figure', 'chart core-map', node('figcaption', '', 'Per-core load (now)'), body, status));
     function draw() {
       // Readings older than the scheduled poll interval allows are left out rather than shown as current.
       const newest = samples.length ? samples[samples.length - 1].t : Date.now();
@@ -488,7 +504,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
   function interfaceTable() {
     const body = node('div', 'scroll');
     const status = node('p', 'muted', 'Collecting samples…');
-    host.append(node('figure', 'chart interfaces', node('figcaption', '', 'Network interfaces (now)'), body, status));
+    into.append(node('figure', 'chart interfaces', node('figcaption', '', 'Network interfaces (now)'), body, status));
     function draw() {
       const newest = samples.length ? samples[samples.length - 1].t : Date.now();
       const rows = names.flatMap(([key, name], i) => hidden.has(key) || !ifaces[key] || newest - ifaces[key].t >= 150000 ? []
@@ -507,7 +523,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     const body = node('div', 'scroll');
     const status = node('p', 'muted', 'Collecting samples…');
     const figure = node('figure', 'chart gpus', node('figcaption', '', 'GPUs (now)'), body, status);
-    host.append(figure);
+    into.append(figure);
     function draw() {
       figure.hidden = !names.some(([key]) => gpus[key]);
       const newest = samples.length ? samples[samples.length - 1].t : Date.now();
@@ -547,7 +563,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
     const table = node('div', 'scroll');
     const details = node('details', '', node('summary', '', 'All running containers'), table);
     const status = node('p', 'muted', 'Collecting samples…');
-    host.append(node('figure', 'chart containers', node('figcaption', '', 'Top containers'), toggle, note, body, status, details));
+    into.append(node('figure', 'chart containers', node('figcaption', '', 'Top containers'), toggle, note, body, status, details));
 
     const SW = 200, SH = 22;
     // History line for one container; the pointer reads out the value at that time.
@@ -619,31 +635,31 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
 
   let containerChart = null;
   charts = [
-    chart('CPU usage', v => v?.cpu ?? null, percent, 100),
-    chart('Memory usage', v => v?.mem ?? null, percent, 100),
-    chart('Network RX (in)', v => v?.rx ?? null, rate, 0, 1000),
-    chart('Network TX (out)', v => v?.tx ?? null, rate, 0, 1000),
-    chart('Hottest disk temp', v => v?.disk_temp ?? null, celsius, 0, 60, diskLines),
-    chart('CPU temperature', v => v?.cpu_temp ?? null, celsius, 0, 80, cpuLines),
-    chart('CPU power', v => v?.power ?? null, watts, 0, 20),
-    chart('Dropped packets', v => v?.net_drops ?? null, perMinute, 0, 10),
-    chart('Network errors', v => v?.net_errors ?? null, perMinute, 0, 10),
-    chart('Busiest link use', v => v?.link_util ?? null, share, 0, 1),
-    interfaceTable(),
-    coreMap(),
-    stacked('CPU time: user and system', [
+    inGroup('usage', () => chart('CPU usage', v => v?.cpu ?? null, percent, 100)),
+    inGroup('usage', () => stacked('CPU time: user and system', [
       { label: 'User', value: v => v.cpu_user },
       { label: 'System', value: v => v.cpu_sys },
-    ]),
-    stacked('Memory breakdown', [
+    ])),
+    inGroup('usage', coreMap),
+    inGroup('usage', () => chart('CPU power', v => v?.power ?? null, watts, 0, 20)),
+    inGroup('usage', () => chart('Memory usage', v => v?.mem ?? null, percent, 100)),
+    inGroup('usage', () => stacked('Memory breakdown', [
       { label: 'In use', value: v => v.mem },
       { label: 'Reclaimable cache', value: v => v.mem_cache },
-    ]),
-    chart('GPU usage', null, percent, 100, 0, null, gpuSeries('util')),
-    chart('GPU memory', null, percent, 100, 0, null, gpuSeries('mem')),
-    chart('GPU temperature', null, celsius, 0, 80, null, gpuSeries('temp')),
-    gpuTable(),
-    containerChart = containerCard(),
+    ])),
+    inGroup('usage', () => chart('GPU usage', null, percent, 100, 0, null, gpuSeries('util'))),
+    inGroup('usage', () => chart('GPU memory', null, percent, 100, 0, null, gpuSeries('mem'))),
+    inGroup('usage', gpuTable),
+    inGroup('temperature', () => chart('Hottest disk temp', v => v?.disk_temp ?? null, celsius, 0, 60, diskLines)),
+    inGroup('temperature', () => chart('CPU temperature', v => v?.cpu_temp ?? null, celsius, 0, 80, cpuLines)),
+    inGroup('temperature', () => chart('GPU temperature', null, celsius, 0, 80, null, gpuSeries('temp'))),
+    inGroup('network', () => chart('Network RX (in)', v => v?.rx ?? null, rate, 0, 1000)),
+    inGroup('network', () => chart('Network TX (out)', v => v?.tx ?? null, rate, 0, 1000)),
+    inGroup('network', () => chart('Dropped packets', v => v?.net_drops ?? null, perMinute, 0, 10)),
+    inGroup('network', () => chart('Network errors', v => v?.net_errors ?? null, perMinute, 0, 10)),
+    inGroup('network', () => chart('Busiest link use', v => v?.link_util ?? null, share, 0, 1)),
+    inGroup('network', interfaceTable),
+    inGroup('containers', () => (containerChart = containerCard())),
   ];
 
   function redraw(force = false) {
@@ -665,18 +681,43 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
   }
 
   // Sliding active pill behind the segmented time-range buttons.
-  let segThumb = null;
-  function syncRangeThumb() {
-    if (!rangeHost) return;
-    const active = rangeHost.querySelector('button[aria-pressed="true"]');
+  const thumbs = new Map();
+  function syncThumb(segmented) {
+    if (!segmented) return;
+    const active = segmented.querySelector('button[aria-pressed="true"]');
     if (!active || !active.offsetWidth) return;
-    if (!segThumb) {
-      segThumb = node('span', 'seg-thumb');
-      segThumb.setAttribute('aria-hidden', 'true');
-      rangeHost.prepend(segThumb);
+    let thumb = thumbs.get(segmented);
+    if (!thumb) {
+      thumb = node('span', 'seg-thumb');
+      thumb.setAttribute('aria-hidden', 'true');
+      segmented.prepend(thumb);
+      thumbs.set(segmented, thumb);
     }
-    segThumb.style.width = `${active.offsetWidth}px`;
-    segThumb.style.transform = `translateX(${active.offsetLeft}px)`;
+    thumb.style.width = `${active.offsetWidth}px`;
+    thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+  }
+  const syncRangeThumb = () => { syncThumb(rangeHost); syncThumb(categoryHost); };
+
+  // Show every group under its heading, or just one.
+  function applyView() {
+    host.dataset.view = view;
+    for (const [id, g] of Object.entries(groups)) g.section.hidden = view !== 'all' && view !== id;
+    for (const b of categoryHost?.querySelectorAll('button[data-category]') || []) {
+      b.setAttribute('aria-pressed', String(b.dataset.category === view));
+    }
+    syncRangeThumb();
+  }
+  applyView();
+  if (categoryHost) {
+    categoryHost.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-category]');
+      if (!btn || btn.dataset.category === view) return;
+      view = btn.dataset.category;
+      try { localStorage.setItem('unraid-graph-view', view); } catch { /* ignore */ }
+      applyView();
+    });
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncRangeThumb).observe(categoryHost);
+    requestAnimationFrame(syncRangeThumb);
   }
 
   if (rangeHost) {
@@ -696,7 +737,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers) {
       loadContainers(true);
     });
     if (typeof ResizeObserver !== 'undefined') {
-      new ResizeObserver(() => syncRangeThumb()).observe(rangeHost);
+      new ResizeObserver(syncRangeThumb).observe(rangeHost);
     }
     requestAnimationFrame(syncRangeThumb);
   }

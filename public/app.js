@@ -1,10 +1,10 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.13.0';
-import { initModals } from './js/modals.js?v=1.13.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.13.0';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.13.0';
-import { initCortexNavigator } from './js/cortex.js?v=1.13.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.13.0';
+import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.14.0';
+import { initModals } from './js/modals.js?v=1.14.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.14.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.14.0';
+import { initCortexNavigator } from './js/cortex.js?v=1.14.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.14.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -575,7 +575,7 @@ initDesktopAlerts(document.getElementById('notify-toggle'), say);
 refreshBtn.addEventListener('click', () => { active = true; load(false, { force: true, manual: true }); cortexNav.refresh(false); });
 for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => { active = true; });
 
-chartApi = window.startCharts(document.getElementById('charts'), document.getElementById('range'), qs => request(`api.php?view=metrics&${qs}`), qs => request(`api.php?view=containers&${qs}`));
+chartApi = window.startCharts(document.getElementById('charts'), document.getElementById('range'), qs => request(`api.php?view=metrics&${qs}`), qs => request(`api.php?view=containers&${qs}`), document.getElementById('category'));
 chartApi.setVisible(graphsInitial);
 document.getElementById('metrics-export').addEventListener('click', () => {
   const { csv, label, count } = chartApi.exportCsv();
