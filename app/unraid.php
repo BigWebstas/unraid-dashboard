@@ -715,6 +715,9 @@ function status_all(array $servers, bool $refreshSlow = false): array
             }
             unset($c);
         }
+        if (isset($s['sections']['array']['parityCheckStatus']) && is_array($s['sections']['array']['parityCheckStatus'])) {
+            $s['sections']['array']['parityCheckStatus'] = normalize_parity_status($s['sections']['array']['parityCheckStatus']);
+        }
         if (isset($s['sections']['docker']['portConflicts']['containerPorts'])) {
             $s['sections']['docker']['portConflicts']['containerPorts'] = shared_port_conflicts(
                 $s['sections']['docker']['portConflicts']['containerPorts'], $s['sections']['docker']['containers'] ?? []);
@@ -884,6 +887,20 @@ function shared_port_conflicts(array $conflicts, array $containers): array
         }
     }
     return $real;
+}
+
+/**
+ * Unraid 7.3 reports a check that is under way only through its status: PAUSED or RUNNING with
+ * the running and paused flags empty. Fill them in so the card offers Resume or Pause, not Start.
+ */
+function normalize_parity_status(array $p): array
+{
+    $status = strtoupper((string) ($p['status'] ?? ''));
+    if (($status === 'RUNNING' || $status === 'PAUSED') && !isset($p['running'])) {
+        $p['running'] = true;
+        $p['paused'] = $status === 'PAUSED';
+    }
+    return $p;
 }
 
 function container_name(array $c): string
