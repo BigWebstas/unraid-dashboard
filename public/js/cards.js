@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.14.0';
-import { rowMenu } from './ui.js?v=1.14.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.15.0';
+import { rowMenu } from './ui.js?v=1.15.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
@@ -37,6 +37,23 @@ function parityControls(s, a, ctx) {
   return btns.length ? el('div', 'row-actions', ...btns) : null;
 }
 
+// Starting or stopping the array; stopping takes Docker, VMs and every share offline.
+function arrayControls(s, a, ctx) {
+  if (ctx.readOnly || !['STARTED', 'STOPPED'].includes(a.state)) return null;
+  const b = el('button', a.state === 'STARTED' ? 'small danger' : 'small', a.state === 'STARTED' ? 'Stop array' : 'Start array');
+  b.type = 'button';
+  if (a.state === 'STARTED') {
+    const containers = (s.sections.docker?.containers || []).filter(c => c.state === 'RUNNING').length;
+    const vms = (s.sections.vms?.domains || []).filter(v => v.state === 'RUNNING').length;
+    b.addEventListener('click', () => ctx.ask(
+      `Stop the array on ${s.name}? ${containers} running container${containers === 1 ? '' : 's'} and ${vms} running VM${vms === 1 ? '' : 's'} will be stopped, and every share goes offline until the array is started again. Alerts will report the array as stopped unless you turn on maintenance mode first.`,
+      () => ctx.act(s, { action: 'array_stop' }, 'Stop array'), { verb: 'Stop array', danger: true, type: s.name }));
+  } else {
+    b.addEventListener('click', () => ctx.ask(`Start the array on ${s.name}?`, () => ctx.act(s, { action: 'array_start' }, 'Start array'), { verb: 'Start array' }));
+  }
+  return el('div', 'row-actions', b);
+}
+
 function arrayCard(s, a, parityHistory, ctx) {
   const out = [];
   const cap = a.capacity.kilobytes;
@@ -56,6 +73,8 @@ function arrayCard(s, a, parityHistory, ctx) {
   if (p.running) out.push(parityBar(p.progress ?? 0, Boolean(p.paused)));
   const pCtrl = parityControls(s, a, ctx);
   if (pCtrl) out.push(pCtrl);
+  const aCtrl = arrayControls(s, a, ctx);
+  if (aCtrl) out.push(aCtrl);
 
   const thresholds = ctx.getThresholds(s.key);
   const disks = [

@@ -1243,6 +1243,80 @@ function probe_server_scopes(array $servers): array
     return array_values($out);
 }
 
+/**
+ * Why the array cannot be started or stopped right now, or null if it can. $protected names the
+ * running protected containers and VMs: stopping the array would stop them, and protection means
+ * this dashboard never does that.
+ */
+function array_change_blocker(string $action, string $state, array $parity, array $protected): ?string
+{
+    $label = strtolower(str_replace('_', ' ', $state));
+    if ($action === 'array_start') {
+        return $state === 'STOPPED' ? null : "The array is $label, so it cannot be started";
+    }
+    if ($state !== 'STARTED') {
+        return "The array is $label, so it cannot be stopped";
+    }
+    if (in_array(strtoupper((string) ($parity['status'] ?? '')), ['RUNNING', 'PAUSED'], true) || !empty($parity['running'])) {
+        return 'A parity check is under way. Cancel it before stopping the array';
+    }
+    if ($protected) {
+        return 'Stopping the array would also stop protected ' . implode(', ', array_slice($protected, 0, 5));
+    }
+    return null;
+}
+
+/** Start or stop the array, after a fresh look at its state. */
+function array_action(array $server, string $action): array
+{
+    if (!in_array($action, ['array_start', 'array_stop'], true)) {
+        return [400, 'Unknown action'];
+    }
+    $r = gql_many([
+        'array'  => [$server, '{ array { state parityCheckStatus { status running } } }', 15],
+        'docker' => [$server, '{ docker { containers { names state } } }', 15],
+        'vms'    => [$server, '{ vms { domains { name state } } }', 15],
+    ]);
+    $state = $r['array']['data']['array']['state'] ?? null;
+    if (!is_string($state)) {
+        return [502, $r['array']['error'] ?? 'Could not read the array state'];
+    }
+    $protected = [];
+    $wantContainers = array_map('strtolower', $server['protected'] ?? []);
+    $wantVms = array_map('strtolower', $server['protected_vms'] ?? []);
+    if ($action === 'array_stop') {
+        $containers = $r['docker']['data']['docker']['containers'] ?? null;
+        $vms = $r['vms']['data']['vms']['domains'] ?? null;
+        // Without a list, protection cannot be checked, so nothing is stopped.
+        if (($wantContainers && !is_array($containers)) || ($wantVms && !is_array($vms))) {
+            return [502, 'Could not check which protected containers and VMs are running'];
+        }
+        foreach ($containers ?? [] as $c) {
+            if (($c['state'] ?? '') === 'RUNNING' && in_array(container_name($c), $wantContainers, true)) {
+                $protected[] = container_name($c);
+            }
+        }
+        foreach ($vms ?? [] as $v) {
+            if (($v['state'] ?? '') === 'RUNNING' && in_array(strtolower((string) ($v['name'] ?? '')), $wantVms, true)) {
+                $protected[] = (string) $v['name'];
+            }
+        }
+    }
+    $why = array_change_blocker($action, $state, $r['array']['data']['array']['parityCheckStatus'] ?? [], $protected);
+    if ($why !== null) {
+        audit("action=$action server={$server['name']} result=refused: $why");
+        return [409, $why];
+    }
+    $go = gql($server, 'mutation($input: ArrayStateInput!) { array { setState(input: $input) { state } } }',
+        ['input' => ['desiredState' => $action === 'array_stop' ? 'STOP' : 'START']], 140);
+    audit("action=$action server={$server['name']} result=" . ($go['error'] ?? 'ok'));
+    if ($go['error']) {
+        // A stop can take minutes while containers shut down, so a timeout may still be working.
+        return [502, $go['reachable'] ? $go['error'] : 'No answer yet. The array may still be changing; check the server'];
+    }
+    return [200, "{$server['name']}: array " . ($action === 'array_stop' ? 'stopped' : 'started')];
+}
+
 /** VM lifecycle actions with fresh lookup and protected_vms enforcement. */
 function vm_action(array $server, string $id, string $action): array
 {

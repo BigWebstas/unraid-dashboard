@@ -1,10 +1,10 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.14.0';
-import { initModals } from './js/modals.js?v=1.14.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.14.0';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.14.0';
-import { initCortexNavigator } from './js/cortex.js?v=1.14.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.14.0';
+import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.15.0';
+import { initModals } from './js/modals.js?v=1.15.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.15.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.15.0';
+import { initCortexNavigator } from './js/cortex.js?v=1.15.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.15.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -560,13 +560,46 @@ function applyTheme(mode) {
 }
 let currentTheme = 'auto';
 try { currentTheme = localStorage.getItem(THEME_KEY) || 'auto'; } catch { /* ignore */ }
+
+// Animated Tron light-cycle background. Dark theme only; off by default in embeds and for people
+// who ask their system for less motion, unless they switch it on here.
+const WALLPAPER_KEY = 'unraid-wallpaper';
+const wallpaperBtn = document.getElementById('wallpaper-toggle');
+const wallpaperCanvas = document.getElementById('wallpaper');
+const wallpaper = window.startWallpaper?.(wallpaperCanvas);
+const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+let wallpaperPref = null; // 'on', 'off' or null for the default
+try { wallpaperPref = localStorage.getItem(WALLPAPER_KEY); } catch { /* ignore */ }
+function syncWallpaper() {
+  if (!wallpaper) return;
+  const wanted = wallpaperPref ? wallpaperPref === 'on'
+    : !document.body.classList.contains('embed') && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const dark = currentTheme === 'dark' || (currentTheme !== 'light' && Boolean(darkQuery?.matches));
+  const show = wanted && dark;
+  wallpaperCanvas.hidden = !show;
+  document.body.classList.toggle('wallpaper-on', show);
+  if (show) wallpaper.start(); else wallpaper.stop();
+  if (wallpaperBtn) wallpaperBtn.textContent = `Wallpaper: ${wanted ? (dark ? 'on' : 'on (dark theme)') : 'off'}`;
+}
+darkQuery?.addEventListener?.('change', syncWallpaper);
+if (wallpaperBtn) {
+  wallpaperBtn.addEventListener('click', () => {
+    const wasOn = wallpaperPref ? wallpaperPref === 'on' : !document.body.classList.contains('embed') && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    wallpaperPref = wasOn ? 'off' : 'on';
+    try { localStorage.setItem(WALLPAPER_KEY, wallpaperPref); } catch { /* ignore */ }
+    syncWallpaper();
+  });
+}
+
 applyTheme(currentTheme);
+syncWallpaper();
 if (themeBtn) {
   themeBtn.addEventListener('click', () => {
     const order = ['auto', 'dark', 'light'];
     currentTheme = order[(order.indexOf(currentTheme) + 1) % order.length];
     try { localStorage.setItem(THEME_KEY, currentTheme); } catch { /* ignore */ }
     applyTheme(currentTheme);
+    syncWallpaper();
   });
 }
 

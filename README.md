@@ -3,7 +3,7 @@
 One page showing ZUSE, CLU and TRON: array, parity history, SMART disk health, UPS status,
 CPU and memory, Docker and VMs, shares, system logs, and notifications. Supports Docker
 controls (start/stop/restart, one-click updates, bulk recovery, stopped and dead container removal, live log viewer
-with AI diagnosis), VM controls, parity check controls, bulk notification dismissal with
+with AI diagnosis), VM controls, parity check controls, array start and stop, bulk notification dismissal with
 auto AI triage (Gemini or Claude), live graphing with 5m/15m/1h/24h server-side
 history, an in-app audit log viewer, and alerting with snooze, desktop notifications, and
 AI-filtered outbound webhooks.
@@ -85,6 +85,10 @@ dashboard lists. Leave the permission off if that is not acceptable.
   `--runtime=nvidia` to Extra Parameters and the variables `NVIDIA_VISIBLE_DEVICES=all` and
   `NVIDIA_DRIVER_CAPABILITIES=all`; the NVIDIA driver plugin is required. Intel graphics are not
   reported.
+- **Wallpaper**: an animated Tron light-cycle background behind the page (adapted from the
+  Tron_Light_Cycle_Wallpaper project), dark theme only. It is on by default, except in embeds and for
+  browsers asking for reduced motion; **More > Wallpaper** switches it per browser. It draws at
+  30 frames a second and stops completely when off, the theme is light or the tab is hidden.
 - **Containers**: the eight busiest containers per server by CPU or memory, each with its recent
   history, and a table of every running container with network and disk totals. CPU is a share of
   one thread, so it can pass 100%. Readings are collected at most every 50 seconds over the API's

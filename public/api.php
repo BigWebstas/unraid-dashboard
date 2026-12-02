@@ -581,7 +581,7 @@ if ($action === 'plugin_update' || $action === 'plugin_status') {
 
 $noIdActions = ['dismiss_all', 'dismiss_selected', 'docker_start_stopped', 'docker_restart_unhealthy',
     'docker_remove_dead', 'docker_update_all', 'docker_refresh_digests', 'server_maintenance',
-    'parity_start', 'parity_start_correct', 'parity_pause', 'parity_resume', 'parity_cancel'];
+    'parity_start', 'parity_start_correct', 'parity_pause', 'parity_resume', 'parity_cancel', 'array_start', 'array_stop'];
 
 if (!isset($servers[$key]) || ($id === '' && !in_array($action, $noIdActions, true))) {
     fail(400, 'Bad request');
@@ -596,6 +596,7 @@ set_time_limit(150);
     str_starts_with($action, 'docker_')                                     => docker_bulk_action($servers[$key], $action),
     str_starts_with($action, 'vm_')                                         => vm_action($servers[$key], $id, $action),
     str_starts_with($action, 'parity_')                                     => parity_action($servers[$key], $action),
+    str_starts_with($action, 'array_')                                      => array_action($servers[$key], $action),
     default                                                                 => container_action($servers[$key], $id, $action),
 };
 if ($status !== 200) {

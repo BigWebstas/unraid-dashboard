@@ -139,6 +139,13 @@ check "docker update single" "$(act "$TOKEN" a:3 update)" "plex: update complete
 check "docker update refuses protected" "$(act "$TOKEN" a:1 update)" "cortex is protected"
 check "docker update bulk" "$(post "$TOKEN" '{"server":"a","action":"docker_update_all"}')" "updated 1 container (1 protected skipped)"
 check "docker refresh digests" "$(post "$TOKEN" '{"server":"a","action":"docker_refresh_digests"}')" "checked for container updates"
+check "stopping the array refuses while a protected container runs" "$(post "$TOKEN" '{"server":"a","action":"array_stop"}')" "Stopping the array would also stop protected cortex"
+check "starting a started array refused" "$(post "$TOKEN" '{"server":"a","action":"array_start"}')" "The array is started, so it cannot be started"
+check "array refusal audited" "$(cat "$T/data/audit.log.php")" "action=array_stop server=MOCK result=refused"
+check "array actions need csrf" "$(post bad '{"server":"a","action":"array_stop"}')" "Bad token"
+sed "s/'protected'=>\['cortex'\],'protected_vms'=>\['pfsense'\]/'protected'=>[],'protected_vms'=>[]/" "$T/config.php" >"$T/open.php"
+check "array stops when nothing protected runs" "$(UNRAID_DASH_CONFIG="$T/open.php" php -r 'require "app/lib.php"; require "app/unraid.php"; echo json_encode(array_action(config()["servers"]["a"], "array_stop"));')" '[200,"MOCK: array stopped"]'
+check "array decision rules" "$(php -r 'require "app/lib.php"; require "app/unraid.php"; $d=fn(...$x)=>array_change_blocker(...$x); echo json_encode([$d("array_stop","STARTED",["status"=>"COMPLETED"],[]), $d("array_stop","STARTED",["status"=>"PAUSED"],[]), $d("array_stop","STOPPED",[],[]), $d("array_start","STOPPED",[],["x"]), $d("array_start","NEW_ARRAY",[],[]), $d("array_stop","STARTED",["running"=>true],[])]);')" '[null,"A parity check is under way. Cancel it before stopping the array","The array is stopped, so it cannot be stopped",null,"The array is new array, so it cannot be started","A parity check is under way. Cancel it before stopping the array"]'
 check "docker autostart toggle" "$(post "$TOKEN" '{"server":"a","id":"a:3","action":"docker_autostart","autoStart":false}')" "plex auto-start off"
 check "docker autostart protected refused" "$(post "$TOKEN" '{"server":"a","id":"a:1","action":"docker_autostart","autoStart":false}')" "cortex is protected"
 check "container details" "$(c "$U/api.php?view=container&server=a&id=a:3")" '"sizeLog":150000000'

@@ -279,6 +279,11 @@ if (str_starts_with($q, 'mutation') && str_contains($q, 'vm {')) {
     echo json_encode(['data' => ['vm' => ['ok' => true]]]);
     return;
 }
+if (str_starts_with($q, 'mutation') && str_contains($q, 'setState')) {
+    $want = json_decode(file_get_contents('php://input'), true)['variables']['input']['desiredState'] ?? '';
+    echo json_encode(['data' => ['array' => ['setState' => ['state' => $want === 'STOP' ? 'STOPPED' : 'STARTED']]]]);
+    return;
+}
 if (str_starts_with($q, 'mutation') && str_contains($q, 'parityCheck {')) {
     echo json_encode(['data' => ['parityCheck' => ['ok' => true]]]);
     return;

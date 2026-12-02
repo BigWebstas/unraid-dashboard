@@ -6,6 +6,10 @@
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px 16px 64px; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; transition: background-color 200ms ease, color 200ms ease; }
 body.embed { padding: 10px 10px 56px; }
+/* The light-cycle wallpaper sits behind everything; cards stay opaque and the picture is dimmed. */
+.wallpaper { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: -1; pointer-events: none; opacity: 0.34; }
+html:has(body.wallpaper-on) { background: var(--bg); }
+body.wallpaper-on { background: transparent; }
 body.embed header { margin-bottom: 10px; }
 .load-bar { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 40; pointer-events: none; overflow: hidden; opacity: 0; transition: opacity 180ms ease; }
 .load-bar.active { opacity: 1; }

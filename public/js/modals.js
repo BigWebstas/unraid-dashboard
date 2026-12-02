@@ -1,17 +1,27 @@
 'use strict';
-import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request, debounce, skeletonLines } from './dom.js?v=1.14.0';
+import { el, bytes, bytesExact, safeHttpUrl, table, downloadFile, request, debounce, skeletonLines } from './dom.js?v=1.15.0';
 
 export function initModals(ctx) {
   // Confirm dialog
   const dialog = document.getElementById('confirm');
   document.getElementById('confirm-no').addEventListener('click', () => dialog.close());
-  function ask(question, onYes, { verb = 'Confirm', danger = false } = {}) {
+  const typeBox = document.getElementById('confirm-type');
+  // `type` names something to type before the button works, for actions that take a server offline.
+  function ask(question, onYes, { verb = 'Confirm', danger = false, type = '' } = {}) {
     document.getElementById('confirm-text').textContent = question;
     const yes = document.getElementById('confirm-yes');
     yes.textContent = verb;
     yes.className = danger ? 'danger solid' : 'primary';
     yes.onclick = () => { dialog.close(); onYes(); };
+    typeBox.hidden = !type;
+    typeBox.value = '';
+    yes.disabled = Boolean(type);
+    typeBox.placeholder = `Type ${type} to confirm`;
+    typeBox.setAttribute('aria-label', `Type ${type} to confirm`);
+    typeBox.oninput = () => { yes.disabled = typeBox.value.trim().toLowerCase() !== String(type).toLowerCase(); };
+    typeBox.onkeydown = e => { if (e.key === 'Enter' && !yes.disabled) yes.click(); };
     dialog.showModal();
+    if (type) typeBox.focus();
   }
 
   // Plugin update: confirm, install, then follow the installer's output.

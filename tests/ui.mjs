@@ -76,6 +76,7 @@ function ok(name, passed, info) {
 // Runs in the page before its scripts: no auto-refresh, and fetch can be counted or intercepted.
 const PAGE_HOOKS = `
   localStorage.setItem('unraid-refresh-ms', '0');
+  localStorage.setItem('unraid-wallpaper', 'off');
   window.__pending = 0; window.__loads = 0;
   const real = window.fetch;
   window.fetch = async (url, opts) => {
@@ -235,7 +236,14 @@ async function tests() {
 
   // Header menu
   await click(Q('#more-open'));
+  ok('wallpaper starts off in the tests', await js(`${Q('#wallpaper')}.hidden && ${Q('#wallpaper-toggle')}.textContent === 'Wallpaper: off'`));
   await click(Q('#theme-toggle'));
+  await click(Q('#wallpaper-toggle'));
+  const wallpaperDrawn = `(() => { const c = document.querySelector('#wallpaper'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 0; i < d.length; i += 4 * 97) if (d[i] || d[i + 1] || d[i + 2]) return true; return false; })()`;
+  ok('wallpaper turns on in the dark theme', await eventually(`!document.querySelector('#wallpaper').hidden && document.body.classList.contains('wallpaper-on') && document.querySelector('#wallpaper').width > 0 && ${wallpaperDrawn} && localStorage.getItem('unraid-wallpaper') === 'on' && document.querySelector('#wallpaper-toggle').textContent === 'Wallpaper: on'`));
+  ok('wallpaper sits behind the page and ignores the pointer', await js(`(() => { const s = getComputedStyle(document.querySelector('#wallpaper')); return s.position === 'fixed' && s.pointerEvents === 'none' && Number(s.zIndex) < 0; })()`));
+  await click(Q('#wallpaper-toggle'));
+  ok('wallpaper turns off again', await js(`document.querySelector('#wallpaper').hidden && !document.body.classList.contains('wallpaper-on') && localStorage.getItem('unraid-wallpaper') === 'off'`));
   ok('theme toggle keeps menu open', await js(`${Q('#more-menu')}.matches(':popover-open') && ${Q('#theme-toggle')}.textContent === 'Theme: dark'`));
   await click(Q('#audit-open'));
   ok('menu item opens its dialog and closes the menu', await js(`${Q('#audit-dialog')}.open && !${Q('#more-menu')}.matches(':popover-open')`));
@@ -268,6 +276,18 @@ async function tests() {
   const gpuChart = title => `[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === '${title}')`;
   ok('a graph line per GPU, the second dashed', await eventually(`(() => { const c = ${gpuChart('GPU usage')}; return !c.hidden && c.querySelectorAll('.legend-btn').length === 2 && c.querySelectorAll('.key.alt').length === 1 && c.querySelector('.legend').textContent.includes('MOCK Quadro P620 12%'); })()`));
   ok('GPU table', await eventually(`(() => { const t = document.querySelector('.chart.gpus').textContent; return t.includes('Quadro M2000') && t.includes('73%') && t.includes('69°C') && t.includes('59%'); })()`));
+  // Stopping the array is behind a typed confirmation; nothing is sent until it matches.
+  const stopBtn = `[...document.querySelectorAll('#server-c button')].find(b => b.textContent === 'Stop array')`;
+  ok('array can be stopped from its card', await js(`Boolean(${stopBtn}) && ${stopBtn}.classList.contains('danger')`));
+  await js(`${stopBtn}.click()`);
+  ok('stopping needs the server name typed', await js(`document.querySelector('#confirm').open && !document.querySelector('#confirm-type').hidden && document.querySelector('#confirm-yes').disabled && document.querySelector('#confirm-text').textContent.includes('every share goes offline')`));
+  await js(`(() => { const i = document.querySelector('#confirm-type'); i.value = 'mock'; i.dispatchEvent(new Event('input')); })()`);
+  ok('wrong name keeps the button off', await js(`document.querySelector('#confirm-yes').disabled`));
+  await js(`(() => { const i = document.querySelector('#confirm-type'); i.value = 'mock2'; i.dispatchEvent(new Event('input')); })()`);
+  ok('typed name turns the button on', await js(`!document.querySelector('#confirm-yes').disabled`));
+  await click(Q('#confirm-no'));
+  ok('plain confirmations have no typing box', await js(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent === 'Start parity check'); if (!b) return true; b.click(); const r = document.querySelector('#confirm-type').hidden && !document.querySelector('#confirm-yes').disabled; document.querySelector('#confirm-no').click(); return r; })()`));
+
   // Graph categories: all under headings, or one group alone, remembered between visits.
   const groupsShown = `[...document.querySelectorAll('#charts .chart-group')].filter(g => !g.hidden).map(g => g.dataset.category).join()`;
   const captions = cat => `[...document.querySelectorAll('#charts .chart-group[data-category="${cat}"] figcaption')].map(n => n.textContent).join('|')`;
@@ -291,7 +311,7 @@ async function tests() {
 
   const parityHist = `[...document.querySelectorAll('details')].find(d => d.querySelector('summary')?.textContent.startsWith('Parity history'))`;
   ok('old parity errors do not flag the section', await eventually(`(() => { const d = ${parityHist}; return !d.querySelector('summary .badge.bad') && d.querySelectorAll('tr.bad').length === 1; })()`));
-  const parityRule = await js(`import('./js/cards.js?v=1.14.0').then(m => {
+  const parityRule = await js(`import('./js/cards.js?v=1.15.0').then(m => {
     const run = (day, status, errors = 0) => ({ date: '2026-01-' + day + 'T00:00:00Z', status, errors });
     const count = h => m.currentParityProblems(h).length;
     return [

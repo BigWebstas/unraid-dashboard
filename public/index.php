@@ -53,10 +53,11 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.14.0">
+<link rel="stylesheet" href="style.css?v=1.15.0">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
+<canvas id="wallpaper" class="wallpaper" aria-hidden="true" hidden></canvas>
 <div id="load-bar" class="load-bar" aria-hidden="true"></div>
 <header>
   <h1>Unraid servers</h1>
@@ -79,6 +80,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
     <button id="audit-open" type="button">Audit log</button>
     <button id="webhook-test" type="button" hidden>Test webhooks</button>
     <button id="theme-toggle" type="button" data-keep-open="1" title="Switch light/dark/system theme">Theme: auto</button>
+    <button id="wallpaper-toggle" type="button" data-keep-open="1" title="Animated Tron light-cycle background (dark theme only)">Wallpaper: off</button>
     <button id="notify-toggle" type="button" data-keep-open="1" hidden>Desktop alerts</button>
     <?php if (!$viaToken): ?><form method="post"><input type="hidden" name="csrf" value="<?= $csrf ?>"><button name="logout" value="1" data-keep-open="1">Sign out<?= $sessionUser !== '' ? ' (' . htmlspecialchars($sessionUser, ENT_QUOTES) . ')' : '' ?></button></form><?php endif ?>
   </div>
@@ -121,6 +123,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <section id="cortex" class="cortex-section" aria-label="Cortex unacknowledged issues" hidden></section>
 <dialog id="confirm">
   <p id="confirm-text"></p>
+  <input id="confirm-type" class="filter-input" autocomplete="off" hidden>
   <menu><button type="button" id="confirm-no">Cancel</button><button type="button" id="confirm-yes">Confirm</button></menu>
 </dialog>
 <dialog id="logs-dialog" class="logs-dialog">
@@ -229,8 +232,9 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.14.0"></script>
-<script type="module" src="app.js?v=1.14.0"></script></script>
+<script src="charts.js?v=1.15.0"></script>
+<script src="wallpaper.js?v=1.15.0"></script>
+<script type="module" src="app.js?v=1.15.0"></script></script>
 <?php else: ?>
 <main class="login">
   <form method="post">
