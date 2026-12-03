@@ -54,7 +54,7 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <?php if ($in): ?><meta name="csrf" content="<?= $csrf ?>"><?php endif ?>
 <?php if ($viaToken): ?><meta name="auth-token" content="<?= $embedTokenAttr ?>"><?php endif ?>
 <title><?= $in ? 'Unraid servers' : 'Sign in' ?></title>
-<link rel="stylesheet" href="style.css?v=1.16.0">
+<link rel="stylesheet" href="style.css?v=1.17.0">
 </head>
 <body<?= $embedMode ? ' class="embed"' : '' ?><?= $readOnly ? ' data-readonly="1"' : '' ?>>
 <?php if ($in): ?>
@@ -90,6 +90,14 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <div id="stale" class="stale-banner" role="alert" hidden><span></span><button type="button" id="stale-retry" class="small">Retry now</button></div>
 <section id="fleet" class="fleet-strip" aria-label="Fleet summary" hidden></section>
 <section id="alerts" aria-label="Active alerts" hidden></section>
+<div id="category" class="segmented views" role="group" aria-label="View">
+  <button type="button" data-category="servers" aria-pressed="true">Servers</button>
+  <button type="button" data-category="usage" aria-pressed="false">Usage</button>
+  <button type="button" data-category="temperature" aria-pressed="false">Temperatures</button>
+  <button type="button" data-category="network" aria-pressed="false">Network</button>
+  <button type="button" data-category="containers" aria-pressed="false">Containers</button>
+  <button type="button" data-category="all" aria-pressed="false">All</button>
+</div>
 <section id="charts-wrap" aria-label="Live graphs">
   <div class="bar">
     <h2 class="section-title">Metrics</h2>
@@ -106,17 +114,10 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
       <button type="button" id="graphs-toggle" class="small" aria-expanded="true" aria-controls="charts">Hide graphs</button>
     </div>
   </div>
-  <div id="category" class="segmented" role="group" aria-label="Graph category">
-    <button type="button" data-category="all" aria-pressed="true">All</button>
-    <button type="button" data-category="usage" aria-pressed="false">Usage</button>
-    <button type="button" data-category="temperature" aria-pressed="false">Temperatures</button>
-    <button type="button" data-category="network" aria-pressed="false">Network</button>
-    <button type="button" data-category="containers" aria-pressed="false">Containers</button>
-  </div>
   <div id="charts"></div>
 </section>
 <section id="pins" class="pins" aria-label="Pinned containers" hidden></section>
-<div class="bar">
+<div id="servers-bar" class="bar">
   <h2 class="section-title">Servers</h2>
   <button type="button" id="problems-toggle" class="small" aria-pressed="false">Problems only</button>
 </div>
@@ -233,9 +234,9 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   </div>
   <div id="health-body" class="cd-body">Loading…</div>
 </dialog>
-<script src="charts.js?v=1.16.0"></script>
-<script src="wallpaper.js?v=1.16.0"></script>
-<script type="module" src="app.js?v=1.16.0"></script></script>
+<script src="charts.js?v=1.17.0"></script>
+<script src="wallpaper.js?v=1.17.0"></script>
+<script type="module" src="app.js?v=1.17.0"></script></script>
 <?php else: ?>
 <main class="login">
   <form method="post">

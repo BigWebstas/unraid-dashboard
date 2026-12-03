@@ -68,7 +68,7 @@ dashboard lists. Leave the permission off if that is not acceptable.
 
 ## Graphs, Alerting & AI
 
-- **Graphs**, grouped as Usage, Temperatures, Network and Containers (pick one, or All): CPU %, Memory %, Network RX (in), Network TX (out), Hottest disk/NVMe temp (°C),
+- **Tabs and graphs**: the first tab is the server cards; the others show graphs grouped as Usage, Temperatures, Network and Containers, and All shows everything. A server's CPU and Memory labels link to its Glances page when `glances_url` is set. Graphs: CPU %, Memory %, Network RX (in), Network TX (out), Hottest disk/NVMe temp (°C),
   CPU temp (°C) and CPU power (W), plus per-thread load (latest reading only), a user/system CPU
   split and a memory breakdown (in use vs. reclaimable cache) for each server, network health
   (dropped and errored packets per minute, busiest uplink use, and a table of uplinks with their

@@ -77,6 +77,8 @@ function ok(name, passed, info) {
 const PAGE_HOOKS = `
   localStorage.setItem('unraid-refresh-ms', '0');
   localStorage.setItem('unraid-wallpaper', 'off');
+  // Most tests want every graph on the page; the first tab is checked on its own near the end.
+  if (!sessionStorage.getItem('__ui_seeded')) { localStorage.setItem('unraid-graph-view', 'all'); sessionStorage.setItem('__ui_seeded', '1'); }
   window.__pending = 0; window.__loads = 0;
   const real = window.fetch;
   window.fetch = async (url, opts) => {
@@ -288,6 +290,11 @@ async function tests() {
   await click(Q('#confirm-no'));
   ok('plain confirmations have no typing box', await js(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent === 'Start parity check'); if (!b) return true; b.click(); const r = document.querySelector('#confirm-type').hidden && !document.querySelector('#confirm-yes').disabled; document.querySelector('#confirm-no').click(); return r; })()`));
 
+  // CPU and memory name their server's Glances page, where one is configured.
+  const glancesLinks = key => `[...document.querySelectorAll('#server-${key} .meter > span:first-child a')].map(a => a.textContent + '>' + a.getAttribute('href') + ' ' + a.target).join('|')`;
+  ok('CPU and memory link to Glances', await eventually(`${glancesLinks('a')} === 'CPU>http://127.0.0.1:8891 _blank|Memory>http://127.0.0.1:8891 _blank'`));
+  ok('no Glances link without an address', await js(`${glancesLinks('c')} === '' && document.querySelectorAll('#server-c .meter > span:first-child').length >= 2`));
+
   // Graph categories: all under headings, or one group alone, remembered between visits.
   const groupsShown = `[...document.querySelectorAll('#charts .chart-group')].filter(g => !g.hidden).map(g => g.dataset.category).join()`;
   const captions = cat => `[...document.querySelectorAll('#charts .chart-group[data-category="${cat}"] figcaption')].map(n => n.textContent).join('|')`;
@@ -311,7 +318,7 @@ async function tests() {
 
   const parityHist = `[...document.querySelectorAll('details')].find(d => d.querySelector('summary')?.textContent.startsWith('Parity history'))`;
   ok('old parity errors do not flag the section', await eventually(`(() => { const d = ${parityHist}; return !d.querySelector('summary .badge.bad') && d.querySelectorAll('tr.bad').length === 1; })()`));
-  const parityRule = await js(`import('./js/cards.js?v=1.16.0').then(m => {
+  const parityRule = await js(`import('./js/cards.js?v=1.17.0').then(m => {
     const run = (day, status, errors = 0) => ({ date: '2026-01-' + day + 'T00:00:00Z', status, errors });
     const count = h => m.currentParityProblems(h).length;
     return [
@@ -514,6 +521,20 @@ async function tests() {
   ok('no page overflow on a phone', await js('document.documentElement.scrollWidth <= 390'));
 
   // The "offline" and HTTP 500 faults above are faked in the page, so nothing real should be logged.
+  // The first tab is the servers; graph tabs hide them, and anything pointing at a server brings the tab back.
+  const view = `document.body.dataset.view`;
+  const shown = id => `getComputedStyle(${Q(id)}).display !== 'none'`;
+  await js(`localStorage.removeItem('unraid-graph-view')`);
+  await load();
+  ok('servers are the first tab and the default', await js(`document.querySelector('#category button').dataset.category === 'servers' && document.querySelector('#category button[aria-pressed="true"]').dataset.category === 'servers' && ${view} === 'servers'`));
+  ok('servers tab shows the cards and no graphs', await js(`${shown('#servers')} && ${shown('#servers-bar')} && !${shown('#charts-wrap')}`));
+  await click(Q('#category button[data-category="usage"]'));
+  ok('a graph tab hides the servers and shows graphs', await eventually(`!${shown('#servers')} && !${shown('#servers-bar')} && ${shown('#charts-wrap')} && document.querySelector('#charts figcaption')?.getBoundingClientRect().width > 0`));
+  ok('graphs catch up when their tab opens', await eventually(`document.querySelectorAll('#charts .legend-btn').length > 0 && !document.querySelector('#charts .chart-group:not([hidden]) .muted:not([hidden])')?.textContent.includes('Collecting')`, 12000));
+  await click(Q('.alert-link'));
+  ok('jumping to a server brings its tab back', await eventually(`${view} === 'servers' && ${shown('#servers')}`));
+  await click(Q('#category button[data-category="all"]'));
+  ok('All shows servers and graphs together', await js(`${shown('#servers')} && ${shown('#charts-wrap')}`));
   ok('no browser errors', errors.length === 0, errors);
 }
 

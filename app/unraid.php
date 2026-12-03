@@ -200,6 +200,25 @@ function interface_health(array $net): array
     ], array_values($net));
 }
 
+/**
+ * Address of each server's Glances page for the links on its card. A configured address that
+ * carries a user name or password is not sent to the browser.
+ */
+function attach_glances_links(array $status, array $servers): array
+{
+    foreach ($status as &$s) {
+        $url = rtrim((string) ($servers[$s['key']]['glances_url'] ?? ''), '/');
+        $p = parse_url($url);
+        $ok = $url !== '' && is_array($p) && in_array(strtolower($p['scheme'] ?? ''), ['http', 'https'], true)
+            && !empty($p['host']) && !isset($p['user']) && !isset($p['pass']);
+        if ($ok) {
+            $s['glances_url'] = $url;
+        }
+    }
+    unset($s);
+    return $status;
+}
+
 /** The cards in a Glances GPU response, with null for anything a card does not report. */
 function gpu_list(?array $rows): array
 {

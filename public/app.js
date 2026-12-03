@@ -1,10 +1,10 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.16.0';
-import { initModals } from './js/modals.js?v=1.16.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.16.0';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.16.0';
-import { initCortexNavigator } from './js/cortex.js?v=1.16.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.16.0';
+import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.17.0';
+import { initModals } from './js/modals.js?v=1.17.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.17.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.17.0';
+import { initCortexNavigator } from './js/cortex.js?v=1.17.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.17.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
@@ -80,6 +80,7 @@ const act = (s, payload, label) => postAction({ server: s.key, ...payload }, `${
 const actGlobal = (payload, label) => postAction(payload, '', label);
 
 function jumpToNotification(serverKey, noteId, category) {
+  showServers();
   const detailsKey = `${serverKey}-alerts`;
   open.add(detailsKey);
   if (problemsOnly && !document.getElementById(noteDomId(serverKey, noteId))) setProblemsOnly(false);
@@ -202,7 +203,13 @@ function flash(node) {
 }
 
 // Open a server card, or one of its sections, and bring it into view. `row` names a table row that must be visible.
+// The server cards are on the first tab; anything that points at one has to bring that tab back.
+function showServers() {
+  if (!['servers', 'all'].includes(document.body.dataset.view)) document.querySelector('#category button[data-category="servers"]')?.click();
+}
+
 function jumpTo(serverKey, section, row) {
+  showServers();
   const find = () => {
     const card = document.getElementById(`server-${serverKey}`);
     if (!card || !section) return card;

@@ -169,7 +169,7 @@ dialog.logs-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
 #charts { display: grid; gap: 20px; opacity: 1; transform: translateY(0); transition: opacity 140ms ease, transform 140ms var(--ease), display 140ms allow-discrete; }
 @starting-style { #charts { opacity: 0; transform: translateY(-6px); } }
 #charts.charts-loading .plot { opacity: 0.5; }
-#category { margin-bottom: 12px; max-width: 100%; overflow-x: auto; }
+#category { max-width: 100%; overflow-x: auto; }
 .chart-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); align-items: start; }
 .group-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .chart-group[hidden] { display: none; }
@@ -273,7 +273,13 @@ button.menu-trigger { font-weight: 700; }
 #fleet, #alerts, #servers, #pins { transition: opacity 250ms ease, filter 250ms ease; }
 body.stale #fleet, body.stale #alerts, body.stale #servers { opacity: 0.55; filter: grayscale(0.7); }
 #charts-wrap.collapsed #charts { display: none; opacity: 0; transform: translateY(-6px); }
-#charts-wrap.collapsed #range, #charts-wrap.collapsed #metrics-export, #charts-wrap.collapsed #category { display: none; }
+#charts-wrap.collapsed #range, #charts-wrap.collapsed #metrics-export { display: none; }
+/* The view tabs choose between the server cards and the graph groups. */
+body[data-view="servers"] #charts-wrap { display: none; }
+body:is([data-view="usage"], [data-view="temperature"], [data-view="network"], [data-view="containers"]) :is(#pins, #servers-bar, #servers) { display: none; }
+.views { margin: 0 0 16px; }
+.meter-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+.meter-link:hover { color: var(--md-primary); text-decoration-style: solid; }
 button.fleet-tile { text-align: left; font: inherit; }
 button.fleet-tile:hover { border-color: var(--muted); transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); }
 .fleet-tile.bad .fleet-val { color: var(--bad); }
@@ -555,3 +561,4 @@ a { color: inherit; }
   .logs-head h2 { font-size: 20px; line-height: 28px; }
 }
 th, td { padding: 4px 5px; }
+@media (max-width: 640px) { .views button, .views button[aria-pressed="true"] { padding: 4px 6px; letter-spacing: 0; } }

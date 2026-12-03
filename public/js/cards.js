@@ -1,6 +1,6 @@
 'use strict';
-import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.16.0';
-import { rowMenu } from './ui.js?v=1.16.0';
+import { PRIO_RANK, PRIO_LABEL, el, bytes, since, maintText, durationText, speedText, safeHttpUrl, meter, usage, parityBar, flag, tempText, isSsd, diskLimits, section, table, noteDomId, debounce } from './dom.js?v=1.17.0';
+import { rowMenu } from './ui.js?v=1.17.0';
 
 const sec = (ctx, s, name, title, badge, bad, body) => section(ctx.open, `${s.key}-${name}`, title, badge, bad, body, ctx.problemsOnly());
 const cap1 = t => t[0].toUpperCase() + t.slice(1);
@@ -682,14 +682,23 @@ export function serverCard(s, ctx) {
   card.dataset.server = s.key;
   const add = (...nodes) => card.append(...nodes.filter(Boolean));
   const only = ctx.problemsOnly();
+  // CPU and memory link to the server's Glances page when one is configured.
+  const glances = safeHttpUrl(s.glances_url);
+  const glancesLabel = text => {
+    if (!glances) return text;
+    const a = el('a', 'meter-link', text);
+    a.href = glances; a.target = '_blank'; a.rel = 'noreferrer';
+    a.title = `Open Glances for ${s.name}`;
+    return a;
+  };
   if (d.metrics?.cpu) {
     const pct = d.metrics.cpu.percentTotal;
     const limits = ctx.getThresholds(s.key);
     const detail = s.cpu_temp === undefined ? undefined
       : el('span', '', `${Math.round(pct)}% · `, tempText(s.cpu_temp, limits.cpu_temp_warn ?? 80, limits.cpu_temp_crit ?? 90));
-    add(meter('CPU', pct, detail, undefined, undefined, `${s.key}:cpu`));
+    add(meter(glancesLabel('CPU'), pct, detail, undefined, undefined, `${s.key}:cpu`));
   }
-  if (d.metrics?.memory) add(meter('Memory', d.metrics.memory.percentTotal, undefined, undefined, undefined, `${s.key}:mem`));
+  if (d.metrics?.memory) add(meter(glancesLabel('Memory'), d.metrics.memory.percentTotal, undefined, undefined, undefined, `${s.key}:mem`));
   if (d.upsDevices?.length) add(upsCard(s, d.upsDevices, ctx));
   if (d.array) add(...arrayCard(s, d.array, d.parityHistory, ctx));
   add(smartCard(s, d.disks || [], d.notifications?.list || [], ctx));

@@ -388,6 +388,8 @@ check "per-core load kept out of history" "$(php -r '$d=json_decode(substr(file_
 pure() { php -r 'require "app/lib.php"; require "app/unraid.php"; echo json_encode(eval($argv[1]));' "$1"; }
 check "missing package data is blank" "$(pure 'return [cpu_packages(null), cpu_packages(["totalPower"=>0,"temp"=>[]]), cpu_cores([]), mem_cache_percent(["total"=>1])];')" '[{"power":null,"temp":null},{"power":null,"temp":null},{"load":[],"user":null,"system":null},null]'
 check "uplinks only" "$M2" '"rx":2000,"tx":1000'
+check "status carries the Glances link" "$S" '"glances_url":"http:\/\/127.0.0.1:8791"'
+check "Glances address with credentials is withheld" "$(php -r 'require "app/lib.php"; require "app/unraid.php"; $r=attach_glances_links([["key"=>"a"],["key"=>"b"],["key"=>"c"],["key"=>"d"]],["a"=>["glances_url"=>"http://user:pw@h:61208"],"b"=>["glances_url"=>"ftp://h"],"c"=>["glances_url"=>"https://h:61208/"],"d"=>[]]); echo json_encode(array_column($r,"glances_url","key"));')" '{"c":"https:\/\/h:61208"}'
 check "gpu readings in history" "$M2" '"gpu0_util":12,"gpu0_mem":73,"gpu0_temp":69,"gpu1_util":5,"gpu1_mem":28.8,"gpu1_temp":63'
 check "latest gpu list" "$M2" '{"name":"Quadro M2000","util":5,"mem":28.8,"temp":63,"fan":null}'
 [[ "$M2" != *glances* && "$M2" != *8791* ]] && echo "ok   Glances address not sent to browser" || { echo "FAIL Glances address sent"; fails=1; }

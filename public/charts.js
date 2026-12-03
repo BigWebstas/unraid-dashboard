@@ -100,9 +100,10 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
   }));
   let into = host;
   const inGroup = (id, make) => { into = groups[id].grid; return make(); };
-  let view = 'all';
-  try { view = localStorage.getItem('unraid-graph-view') || 'all'; } catch { /* ignore */ }
-  if (view !== 'all' && !groups[view]) view = 'all';
+  // The first tab shows the server cards; the others show graphs, and All shows both.
+  let view = 'servers';
+  try { view = localStorage.getItem('unraid-graph-view') || 'servers'; } catch { /* ignore */ }
+  if (view !== 'all' && view !== 'servers' && !groups[view]) view = 'servers';
 
   let charts = [];
   const syncHoverAll = () => { for (const c of charts) c.drawHover(); };
@@ -701,6 +702,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
   // Show every group under its heading, or just one.
   function applyView() {
     host.dataset.view = view;
+    document.body.dataset.view = view;
     for (const [id, g] of Object.entries(groups)) g.section.hidden = view !== 'all' && view !== id;
     for (const b of categoryHost?.querySelectorAll('button[data-category]') || []) {
       b.setAttribute('aria-pressed', String(b.dataset.category === view));
@@ -712,9 +714,12 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
     categoryHost.addEventListener('click', e => {
       const btn = e.target.closest('button[data-category]');
       if (!btn || btn.dataset.category === view) return;
+      const wasServers = view === 'servers';
       view = btn.dataset.category;
       try { localStorage.setItem('unraid-graph-view', view); } catch { /* ignore */ }
       applyView();
+      // Graphs are not polled while only the servers show, so catch up when they come back.
+      if (wasServers && view !== 'servers') { pollLive(true); loadContainers(false); }
     });
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncRangeThumb).observe(categoryHost);
     requestAnimationFrame(syncRangeThumb);
@@ -774,7 +779,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
 
   // Incremental live poll every 5s; merges into current range and ignores responses from an earlier range.
   async function pollLive(force) {
-    if (liveBusy || (!force && (document.hidden || !chartsVisible))) return;
+    if (liveBusy || (!force && (document.hidden || !chartsVisible || view === 'servers'))) return;
     liveBusy = true;
     const seq = rangeSeq;
     const reqWindow = windowSec;
@@ -803,7 +808,7 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
   let containerSeq = 0;
   let containersBusy = false;
   async function loadContainers(force, cached) {
-    if (!fetchContainers || (!force && (containersBusy || document.hidden || !chartsVisible))) return;
+    if (!fetchContainers || (!force && (containersBusy || document.hidden || !chartsVisible || view === 'servers'))) return;
     const seq = ++containerSeq;
     containersBusy = true;
     try {

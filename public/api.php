@@ -305,7 +305,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $ai = ai_config();
     $cortex = cortex_config();
     $snap = status_all_cached($servers, $cachedOnly, $force, $refreshSlow);
-    $status = attach_plugin_updates(attach_cached_triage($snap['servers'], $ai));
+    $status = attach_glances_links(attach_plugin_updates(attach_cached_triage($snap['servers'], $ai)), $servers);
     $cfg = alert_config();
     $rawAlerts = evaluate_alerts($status, $cfg);
     if (!$snap['cached']) {
