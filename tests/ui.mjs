@@ -311,7 +311,7 @@ async function tests() {
 
   const parityHist = `[...document.querySelectorAll('details')].find(d => d.querySelector('summary')?.textContent.startsWith('Parity history'))`;
   ok('old parity errors do not flag the section', await eventually(`(() => { const d = ${parityHist}; return !d.querySelector('summary .badge.bad') && d.querySelectorAll('tr.bad').length === 1; })()`));
-  const parityRule = await js(`import('./js/cards.js?v=1.15.0').then(m => {
+  const parityRule = await js(`import('./js/cards.js?v=1.16.0').then(m => {
     const run = (day, status, errors = 0) => ({ date: '2026-01-' + day + 'T00:00:00Z', status, errors });
     const count = h => m.currentParityProblems(h).length;
     return [

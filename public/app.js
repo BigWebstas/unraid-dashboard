@@ -1,10 +1,10 @@
 'use strict';
-import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.15.0';
-import { initModals } from './js/modals.js?v=1.15.0';
-import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.15.0';
-import { serverCard, pinnedStrip } from './js/cards.js?v=1.15.0';
-import { initCortexNavigator } from './js/cortex.js?v=1.15.0';
-import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.15.0';
+import { el, bytes, noteDomId, downloadFile, request, highlightText, skeletonFleet, skeletonCard } from './js/dom.js?v=1.16.0';
+import { initModals } from './js/modals.js?v=1.16.0';
+import { initDesktopAlerts, pushDesktopNotifications, renderFleetSummary, renderAlerts } from './js/alerts.js?v=1.16.0';
+import { serverCard, pinnedStrip } from './js/cards.js?v=1.16.0';
+import { initCortexNavigator } from './js/cortex.js?v=1.16.0';
+import { stored, store, persistedSet, toast, wirePopup, rowMenuOpen, keepUiState, applyBusy, markBusy } from './js/ui.js?v=1.16.0';
 
 const csrf = document.querySelector('meta[name=csrf]')?.content || '';
 const isReadOnly = document.body.dataset.readonly === '1';
