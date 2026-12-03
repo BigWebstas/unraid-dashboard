@@ -85,6 +85,10 @@ dashboard lists. Leave the permission off if that is not acceptable.
   `--runtime=nvidia` to Extra Parameters and the variables `NVIDIA_VISIBLE_DEVICES=all` and
   `NVIDIA_DRIVER_CAPABILITIES=all`; the NVIDIA driver plugin is required. Intel graphics are not
   reported.
+- **Look**: Material 3. Colors are the tonal roles of a blue seed (light and dark), cards are
+  filled surface containers, and buttons, segmented controls, chips, dialogs, menus, fields and
+  snackbars follow the M3 component types, shape scale and state layers. The font stack starts with
+  Roboto and falls back to the system font (the page's Content-Security-Policy allows no web fonts).
 - **Wallpaper**: an animated Tron light-cycle background behind the page (adapted from the
   Tron_Light_Cycle_Wallpaper project), dark theme only. It is on by default, except in embeds and for
   browsers asking for reduced motion; **More > Wallpaper** switches it per browser. It draws at

@@ -43,10 +43,13 @@ function arrayControls(s, a, ctx) {
   const b = el('button', a.state === 'STARTED' ? 'small danger' : 'small', a.state === 'STARTED' ? 'Stop array' : 'Start array');
   b.type = 'button';
   if (a.state === 'STARTED') {
-    const containers = (s.sections.docker?.containers || []).filter(c => c.state === 'RUNNING').length;
-    const vms = (s.sections.vms?.domains || []).filter(v => v.state === 'RUNNING').length;
+    // A section that did not load is not the same as nothing running, so no count is claimed.
+    const running = (list, state) => Array.isArray(list) ? list.filter(x => x.state === state).length : null;
+    const containers = running(s.sections.docker?.containers, 'RUNNING');
+    const vms = running(s.sections.vms?.domains, 'RUNNING');
+    const count = (n, noun) => n === null ? `Running ${noun}s` : `${n} running ${noun}${n === 1 ? '' : 's'}`;
     b.addEventListener('click', () => ctx.ask(
-      `Stop the array on ${s.name}? ${containers} running container${containers === 1 ? '' : 's'} and ${vms} running VM${vms === 1 ? '' : 's'} will be stopped, and every share goes offline until the array is started again. Alerts will report the array as stopped unless you turn on maintenance mode first.`,
+      `Stop the array on ${s.name}? ${count(containers, 'container')} and ${count(vms, 'VM').toLowerCase()} will be stopped, and every share goes offline until the array is started again. Alerts will report the array as stopped unless you turn on maintenance mode first.`,
       () => ctx.act(s, { action: 'array_stop' }, 'Stop array'), { verb: 'Stop array', danger: true, type: s.name }));
   } else {
     b.addEventListener('click', () => ctx.ask(`Start the array on ${s.name}?`, () => ctx.act(s, { action: 'array_start' }, 'Start array'), { verb: 'Start array' }));
