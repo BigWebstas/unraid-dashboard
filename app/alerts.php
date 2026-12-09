@@ -201,11 +201,15 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
             $uStatus = strtoupper((string) ($ups['status'] ?? ''));
             $uKey = strtolower(preg_replace('/[^a-zA-Z0-9._-]/', '_', (string) ($ups['id'] ?? $uName)));
             $bat = $ups['battery']['chargeLevel'] ?? null;
+            $health = strtolower(trim((string) ($ups['battery']['health'] ?? '')));
             if ($uStatus !== '' && !str_contains($uStatus, 'ONLINE')) {
                 $detail = $uStatus . (is_numeric($bat) ? " · battery {$bat}%" : '');
                 $add($s, 'crit', 'ups', $uKey, "UPS $uName: $uStatus", $detail);
             } elseif (is_numeric($bat) && (int) $bat < 50) {
                 $add($s, 'warn', 'ups', $uKey, "UPS $uName low battery", "Battery {$bat}%");
+            }
+            if ($health !== '' && !in_array($health, ['good', 'ok', 'unknown'], true)) {
+                $add($s, 'warn', 'ups_health', $uKey, "UPS $uName battery: {$ups['battery']['health']}", 'Battery health check reported replacement or fault');
             }
         }
 
@@ -250,6 +254,65 @@ function evaluate_alerts(array $serversStatus, array $cfg): array
             } elseif ($wCount > 0) {
                 $add($s, 'warn', 'unraid_warning', '', "$wCount Unraid warning" . ($wCount === 1 ? '' : 's'), 'Unread warning notifications on server');
             }
+        }
+
+        // Clock skew (>= 2 minutes off from dashboard server)
+        $skew = $s['clock_skew_sec'] ?? null;
+        if (is_int($skew) && abs($skew) >= 120) {
+            $mins = round(abs($skew) / 60, 1);
+            $dir = $skew > 0 ? 'ahead' : 'behind';
+            $add($s, 'warn', 'clock_skew', '', "Clock skew ({$mins}m $dir)", 'Check NTP settings on server');
+        }
+
+        // Core services health
+        foreach ($d['services'] ?? [] as $svc) {
+            if (is_array($svc) && ($svc['online'] ?? true) === false) {
+                $sname = (string) ($svc['name'] ?? 'service');
+                $add($s, 'warn', 'service', strtolower(preg_replace('/[^a-zA-Z0-9._-]/', '_', $sname)), "Service $sname offline", 'Core Unraid service reported offline');
+            }
+        }
+
+        // License / registration status & upcoming expiration
+        $reg = $d['registration'] ?? null;
+        if (is_array($reg)) {
+            $rState = strtoupper((string) ($reg['state'] ?? ''));
+            $badReg = in_array($rState, ['EXPIRED', 'BLACKLISTED', 'EGUID', 'ENOKEYFILE', 'ENOKEYFILE1', 'ENOKEYFILE2', 'ETRIAL', 'INVALID'], true);
+            if ($badReg) {
+                $add($s, 'crit', 'license', '', "Unraid license: " . strtolower($rState), 'Check Registration in Unraid settings');
+            } else {
+                foreach ([['expiration', 'License expires'], ['updateExpiration', 'OS update eligibility expires']] as [$field, $label]) {
+                    $expRaw = $reg[$field] ?? null;
+                    $expTs = is_string($expRaw) && $expRaw !== '' ? strtotime($expRaw) : false;
+                    if ($expTs !== false && $expTs > 0) {
+                        $days = (int) floor(($expTs - time()) / 86400);
+                        if ($days <= 30) {
+                            $detail = $days < 0 ? 'Expired ' . abs($days) . ' days ago' : ($days === 0 ? 'Expires today' : "In $days days (" . date('Y-m-d', $expTs) . ')');
+                            $add($s, 'warn', 'license', $field, $label, $detail);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Server config & security hygiene (from vars)
+        $vars = $d['vars'] ?? null;
+        if (is_array($vars)) {
+            if (!empty($vars['safeMode'])) {
+                $add($s, 'warn', 'safe_mode', '', 'Booted in Safe Mode', 'Plugins are disabled until normal reboot');
+            }
+            if (($vars['configValid'] ?? true) === false) {
+                $errTxt = is_string($vars['configError'] ?? null) && $vars['configError'] !== '' ? $vars['configError'] : 'Invalid Unraid configuration';
+                $add($s, 'crit', 'config_error', '', 'Unraid config error', $errTxt);
+            }
+            if (!empty($vars['useTelnet'])) {
+                $add($s, 'warn', 'telnet_enabled', '', 'Telnet enabled', 'Disable Telnet in Management Access (use SSH instead)');
+            }
+        }
+
+        // Unraid Connect error
+        $cloudErr = $d['cloud']['error'] ?? null;
+        if (is_string($cloudErr) && trim($cloudErr) !== '') {
+            $add($s, 'warn', 'cloud', '', 'Unraid Connect error', substr(trim($cloudErr), 0, 140));
         }
     }
 

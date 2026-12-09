@@ -226,7 +226,7 @@ function jumpTo(serverKey, section, row) {
   flash(node);
 }
 
-const ALERT_SECTION = { reboot: 'availability', parity_overdue: 'parity-hist', disk_errors_rising: 'disks', disk_temp_unusual: 'disks', array_state: 'array', array_cap: 'array', parity_errors: 'array', disk_health: 'disks', disk_temp: 'disks', disk_smart: 'smart', disk_smart_lost: 'smart', ups: 'ups', port_conflict: 'docker', docker: 'docker', vm: 'vms', unraid_alert: 'alerts', unraid_warning: 'alerts' };
+const ALERT_SECTION = { reboot: 'availability', parity_overdue: 'parity-hist', disk_errors_rising: 'disks', disk_temp_unusual: 'disks', array_state: 'array', array_cap: 'array', parity_errors: 'array', disk_health: 'disks', disk_temp: 'disks', disk_smart: 'smart', disk_smart_lost: 'smart', ups: 'ups', ups_health: 'ups', service: 'services', port_conflict: 'docker', docker: 'docker', vm: 'vms', unraid_alert: 'alerts', unraid_warning: 'alerts' };
 function jumpToAlert(a) {
   if (a.kind === 'docker') {
     dockerFilter.set(a.server, a.id.split(':').slice(2).join(':'));
@@ -235,7 +235,7 @@ function jumpToAlert(a) {
   jumpTo(a.server, ALERT_SECTION[a.kind]);
 }
 
-const modals = initModals({ csrf, say, act, postAction, refresh: () => load(true), getAiInfo: () => aiInfo });
+const modals = initModals({ csrf, readOnly: isReadOnly, say, act, postAction, refresh: () => load(true), getAiInfo: () => aiInfo });
 const cortexNav = initCortexNavigator(document.getElementById('cortex'), {
   csrf,
   readOnly: isReadOnly,
@@ -268,7 +268,8 @@ const sharedCtx = {
   openLogs: modals.openLogs,
   openSyslogs: modals.openSyslogs,
   openContainerDetails: modals.openContainerDetails,
-  updatePlugin: modals.updatePlugin,
+  openServerSystem: modals.openServerSystem,
+  openArchivedNotifications: modals.openArchivedNotifications,
   act,
   actGlobal,
   postAction,
@@ -556,6 +557,12 @@ refreshRateSel.addEventListener('change', () => {
   applyRefreshRate(ms);
 });
 applyRefreshRate(Number(refreshRateSel.value));
+// Refresh immediately when returning to a backgrounded mobile/PWA tab after >15s.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && Number(refreshRateSel.value) > 0 && dataTime && Date.now() - dataTime >= 15000) {
+    load();
+  }
+});
 
 // Theme toggle (auto / dark / light)
 const themeBtn = document.getElementById('theme-toggle');
@@ -579,8 +586,9 @@ let wallpaperPref = null; // 'on', 'off' or null for the default
 try { wallpaperPref = localStorage.getItem(WALLPAPER_KEY); } catch { /* ignore */ }
 function syncWallpaper() {
   if (!wallpaper) return;
+  const mobileOrCoarse = Boolean(window.matchMedia?.('(max-width: 768px), (pointer: coarse)').matches);
   const wanted = wallpaperPref ? wallpaperPref === 'on'
-    : !document.body.classList.contains('embed') && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    : !document.body.classList.contains('embed') && !mobileOrCoarse && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const dark = currentTheme === 'dark' || (currentTheme !== 'light' && Boolean(darkQuery?.matches));
   const show = wanted && dark;
   wallpaperCanvas.hidden = !show;
@@ -591,7 +599,8 @@ function syncWallpaper() {
 darkQuery?.addEventListener?.('change', syncWallpaper);
 if (wallpaperBtn) {
   wallpaperBtn.addEventListener('click', () => {
-    const wasOn = wallpaperPref ? wallpaperPref === 'on' : !document.body.classList.contains('embed') && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const mobileOrCoarse = Boolean(window.matchMedia?.('(max-width: 768px), (pointer: coarse)').matches);
+    const wasOn = wallpaperPref ? wallpaperPref === 'on' : !document.body.classList.contains('embed') && !mobileOrCoarse && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     wallpaperPref = wasOn ? 'off' : 'on';
     try { localStorage.setItem(WALLPAPER_KEY, wallpaperPref); } catch { /* ignore */ }
     syncWallpaper();

@@ -42,11 +42,12 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#f9f9ff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Unraid">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -182,15 +183,30 @@ $embedMode = $viaToken || (($_GET['embed'] ?? '') === '1');
   <div id="cd-actions" class="row-actions"></div>
   <div id="cd-body" class="cd-body">Loading…</div>
 </dialog>
-<dialog id="plugin-dialog" class="logs-dialog" aria-labelledby="plugin-title">
+<dialog id="sys-dialog" class="logs-dialog">
   <div class="logs-head">
     <div>
-      <h2 id="plugin-title">Plugin update</h2>
-      <span id="plugin-meta" class="muted" role="status"></span>
+      <h2 id="sys-title">System &amp; hardware</h2>
+      <span id="sys-meta" class="muted"></span>
     </div>
-    <button type="button" id="plugin-close">Close</button>
+    <button type="button" id="sys-close">Close</button>
   </div>
-  <pre id="plugin-body" class="logs-body"></pre>
+  <div id="sys-body" class="cd-body">Loading…</div>
+</dialog>
+<dialog id="archive-dialog" class="logs-dialog">
+  <div class="logs-head">
+    <div>
+      <h2 id="archive-title">Archived notifications</h2>
+      <span id="archive-meta" class="muted"></span>
+    </div>
+    <span class="actions">
+      <button type="button" id="archive-restore-all" class="small" hidden>Restore all</button>
+      <button type="button" id="archive-delete-all" class="small danger" hidden>Delete all</button>
+      <button type="button" id="archive-refresh" class="small">Refresh</button>
+      <button type="button" id="archive-close">Close</button>
+    </span>
+  </div>
+  <div id="archive-body" class="cd-body">Loading…</div>
 </dialog>
 <dialog id="ai-dialog" class="logs-dialog">
   <div class="logs-head">

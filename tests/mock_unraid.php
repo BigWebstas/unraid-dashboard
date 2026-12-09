@@ -253,26 +253,12 @@ if (($_SERVER['HTTP_X_API_KEY'] ?? '') !== 'test-key') {
     return;
 }
 $q = json_decode(file_get_contents('php://input'), true)['query'];
-// Plugin installs: one tracked operation that has already finished.
-$plgOp = ['url' => 'https://example.test/tailscale.plg', 'status' => 'SUCCEEDED', 'output' => ['plugin: downloading', 'plugin: tailscale installed <img src=x>']];
-if (str_contains($q, 'installPlugin')) {
-    $in = json_decode(file_get_contents('php://input'), true)['variables']['input'] ?? [];
-    if ($log = getenv('MOCK_WEBHOOK_LOG')) {
-        file_put_contents("$log.plugins", json_encode($in, JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
-    }
-    echo json_encode(['data' => ['unraidPlugins' => ['installPlugin' => ['id' => 'op-1', 'status' => 'RUNNING']]]]);
-    return;
-}
-if (str_contains($q, 'pluginInstallOperations')) {
-    echo json_encode(['data' => ['pluginInstallOperations' => []]]);
-    return;
-}
-if (str_contains($q, 'pluginInstallOperation(')) {
-    echo json_encode(['data' => ['pluginInstallOperation' => $plgOp]]);
-    return;
-}
-if (str_starts_with($q, 'mutation') && str_contains($q, 'archive')) {
+if (str_starts_with($q, 'mutation') && (str_contains($q, 'archive') || str_contains($q, 'unreadNotification') || str_contains($q, 'unarchiveAll') || str_contains($q, 'deleteArchivedNotifications'))) {
     echo json_encode(['data' => ['ok' => true]]);
+    return;
+}
+if (str_starts_with($q, 'mutation') && str_contains($q, 'clearArrayDiskStatistics')) {
+    echo json_encode(['data' => ['array' => ['clearArrayDiskStatistics' => true]]]);
     return;
 }
 if (str_starts_with($q, 'mutation') && str_contains($q, 'vm {')) {
@@ -311,18 +297,62 @@ if (str_starts_with($q, 'mutation')) {
         : ['data' => ['docker' => ['x' => ['state' => 'RUNNING']]]]);
     return;
 }
-$disk = fn($n, $t, $e = 0, $spins = true) => ['name' => $n, 'status' => 'DISK_OK', 'temp' => $t, 'numErrors' => $e, 'fsSize' => 8000000000, 'fsUsed' => 6100000000, 'rotational' => $spins];
+$disk = fn($n, $t, $e = 0, $spins = true) => [
+    'id' => "d:$n", 'name' => $n, 'status' => 'DISK_OK', 'temp' => $t, 'numErrors' => $e,
+    'numReads' => 1200, 'numWrites' => 450, 'fsSize' => 8000000000, 'fsUsed' => 6100000000,
+    'rotational' => $spins, 'isSpinning' => $t !== null, 'fsType' => $spins ? 'xfs' : 'btrfs',
+    'transport' => $spins ? 'ata' : 'nvme', 'warning' => 85, 'critical' => 95,
+];
 $data = match (true) {
+    str_contains($q, 'hardware:') => ['hardware' => [
+        'cpu'       => ['brand' => 'Xeon E-2288G', 'manufacturer' => 'Intel', 'cores' => 8, 'threads' => 16, 'speed' => 3.7, 'speedmax' => 5.0, 'socket' => 'LGA1151'],
+        'baseboard' => ['manufacturer' => 'Supermicro', 'model' => 'X11SCH-F', 'memMax' => 137438953472, 'memSlots' => 4],
+        'memory'    => ['layout' => [
+            ['size' => 34359738368, 'bank' => 'DIMMA1', 'type' => 'DDR4', 'clockSpeed' => 2666, 'manufacturer' => 'Samsung', 'formFactor' => 'DIMM'],
+            ['size' => 34359738368, 'bank' => 'DIMMB1', 'type' => 'DDR4', 'clockSpeed' => 2666, 'manufacturer' => 'Samsung', 'formFactor' => 'DIMM'],
+        ]],
+        'devices'   => [
+            'gpu' => [['vendorname' => 'NVIDIA', 'class' => 'VGA compatible controller', 'type' => 'Quadro P620', 'blacklisted' => false]],
+            'pci' => [['type' => 'Network', 'vendorname' => 'Intel', 'productname' => 'I210 Gigabit', 'blacklisted' => 'false']],
+            'usb' => [['name' => 'SanDisk Cruzer Fit', 'bus' => '001', 'device' => '002']],
+        ],
+        'versions'  => ['core' => ['unraid' => '7.3.4', 'api' => '4.30.0', 'kernel' => '6.12.24'], 'packages' => ['docker' => '27.5.1', 'nginx' => '1.26.3', 'php' => '8.3.17', 'openssl' => '3.4.0']],
+    ]],
+    str_contains($q, 'netIfaces:') => ['netIfaces' => ['networkInterfaces' => [
+        ['name' => 'br0', 'description' => 'Primary LAN', 'operstate' => 'up', 'speed' => 10000, 'duplex' => 'full', 'mtu' => 1500, 'vlanId' => null, 'ipAddress' => '192.168.1.140', 'ipv4Addresses' => [['address' => '192.168.1.140', 'netmask' => '255.255.255.0']], 'ipv6Addresses' => [], 'useDhcp' => false, 'gateway' => '192.168.1.1'],
+        ['name' => 'br0.3', 'description' => 'IoT VLAN', 'operstate' => 'up', 'speed' => 1000, 'duplex' => 'full', 'mtu' => 1500, 'vlanId' => 3, 'ipAddress' => '192.168.3.140', 'ipv4Addresses' => [['address' => '192.168.3.140', 'netmask' => '255.255.255.0']], 'ipv6Addresses' => [], 'useDhcp' => false, 'gateway' => null],
+    ]]],
+    str_contains($q, 'services {') => ['services' => [
+        ['id' => 'svc:1', 'name' => 'unraid-api', 'online' => true, 'version' => '4.30.0', 'uptime' => ['timestamp' => '2026-01-01T00:00:00Z']],
+    ]],
+    str_contains($q, 'registration {') => ['registration' => ['type' => 'PRO', 'state' => 'PRO', 'expiration' => null, 'updateExpiration' => '2028-01-01T00:00:00Z']],
+    str_contains($q, 'vars {') => ['vars' => [
+        'timeZone' => 'America/Denver', 'useNtp' => true, 'ntpServer1' => 'time.cloudflare.com',
+        'safeMode' => false, 'configValid' => true, 'configError' => null, 'useSsh' => true, 'useTelnet' => false,
+        'shareMoverSchedule' => '40 3 * * *', 'spindownDelay' => '30',
+    ]],
+    str_contains($q, 'assignableDisks') => ['assignableDisks' => [
+        ['device' => '/dev/sde', 'name' => 'WDC_SPARE', 'type' => 'HD', 'size' => 4000787030016, 'interfaceType' => 'SATA', 'firmwareRevision' => '82.00A82', 'smartStatus' => 'OK', 'temperature' => 31],
+    ]],
+    str_contains($q, 'dockerNetworks:') => ['dockerNetworks' => ['networks' => [
+        ['id' => 'net:1', 'name' => 'br0', 'driver' => 'macvlan', 'scope' => 'local', 'internal' => false, 'enableIPv6' => false, 'ipam' => ['Config' => [['Subnet' => '192.168.1.0/24']]], 'containers' => ['a:1' => ['Name' => 'cortex'], 'a:3' => ['Name' => 'plex']]],
+    ]]],
+    str_contains($q, 'rclone {') => ['rclone' => ['remotes' => [['name' => 'b2-backup', 'type' => 'b2']]]],
+    str_contains($q, 'cloud {') => ['cloud' => ['error' => null, 'apiKey' => ['valid' => true], 'relay' => ['status' => 'connected'], 'minigraphql' => ['status' => 'CONNECTED'], 'cloud' => ['status' => 'ok']]],
+    str_contains($q, 'bootInfo:') => ['bootInfo' => ['bootDevices' => [
+        ['name' => 'flash', 'device' => '/dev/sda', 'status' => 'DISK_OK', 'temp' => null, 'fsType' => 'vfat', 'transport' => 'usb'],
+    ]]],
     str_contains($q, 'packages') => ['info' => ['cpu' => ['packages' => ['totalPower' => 85.7, 'temp' => [57, 68.5]]]]],
-    str_contains($q, 'info {') => ['info' => ['os' => ['uptime' => '2026-01-01T00:00:00Z'], 'versions' => ['core' => ['unraid' => '7.3.4']]]],
+    str_contains($q, 'info {') => ['info' => ['time' => gmdate('c'), 'os' => ['uptime' => '2026-01-01T00:00:00Z', 'kernel' => '6.12.24', 'uefi' => true, 'fqdn' => 'mock.lan'], 'versions' => ['core' => ['unraid' => '7.3.4', 'api' => '4.30.0', 'kernel' => '6.12.24']]]],
     str_contains($q, 'metrics') => ['metrics' => [
         'cpu'         => ['percentTotal' => 23.4, 'cpus' => array_map(fn($l) => ['percentTotal' => $l, 'percentUser' => $l / 2,
             'percentSystem' => $l / 4, 'percentNice' => 0, 'percentIrq' => 0], [10, 20, 30, 40])],
-        'memory'      => ['percentTotal' => 61.2, 'total' => 1000, 'available' => 388, 'free' => 100],
+        'memory'      => ['percentTotal' => 61.2, 'total' => 1000, 'available' => 388, 'free' => 100, 'swapTotal' => 4294967296, 'swapUsed' => 536870912, 'percentSwapTotal' => 12.5],
         'temperature' => ['sensors' => [
-            ['type' => 'CPU_PACKAGE', 'current' => ['value' => 68.5, 'unit' => 'CELSIUS']],
-            ['type' => 'DISK', 'current' => ['value' => 41, 'unit' => 'CELSIUS']],
-            ['type' => 'NVME', 'current' => ['value' => 48, 'unit' => 'CELSIUS']],
+            ['name' => 'CPU Package', 'type' => 'CPU_PACKAGE', 'location' => 'CPU', 'current' => ['value' => 68.5, 'unit' => 'CELSIUS']],
+            ['name' => 'PCH', 'type' => 'CHIPSET', 'location' => 'Motherboard', 'current' => ['value' => 46.0, 'unit' => 'CELSIUS'], 'warning' => 70, 'critical' => 85],
+            ['name' => 'disk1', 'type' => 'DISK', 'location' => 'Drive', 'current' => ['value' => 41, 'unit' => 'CELSIUS']],
+            ['name' => 'nvme0', 'type' => 'NVME', 'location' => 'Drive', 'current' => ['value' => 48, 'unit' => 'CELSIUS']],
         ]],
         'network'     => array_map(fn($n) => ['name' => $n, 'operstate' => 'up', 'bytesReceived' => '1000', 'bytesSent' => '500',
             'receiveErrors' => 2, 'transmitErrors' => 1, 'receiveDropped' => 1200, 'transmitDropped' => 34,
@@ -339,13 +369,13 @@ $data = match (true) {
     str_contains($q, 'upsDevices') => ['upsDevices' => [
         ['id' => 'ups1', 'name' => 'APC', 'model' => 'Smart-UPS', 'status' => 'ONBATT',
          'battery' => ['chargeLevel' => 88, 'estimatedRuntime' => 1800, 'health' => 'GOOD'],
-         'power' => ['loadPercentage' => 32, 'currentPower' => 240, 'nominalPower' => 750]],
+         'power' => ['loadPercentage' => 32, 'currentPower' => 240, 'nominalPower' => 750, 'inputVoltage' => 121.4, 'outputVoltage' => 121.0]],
     ]],
     str_contains($q, 'disks {') => ['disks' => [
-        ['device' => '/dev/sda', 'name' => 'WDC_1', 'type' => 'HD', 'serialNum' => 'SER-WDC', 'smartStatus' => 'OK', 'temperature' => 34],
-        ['device' => '/dev/sdb', 'name' => 'ST4000_LOST', 'type' => 'HD', 'serialNum' => 'SER-LOST', 'smartStatus' => 'UNKNOWN', 'temperature' => 41],
-        ['device' => '/dev/sdc', 'name' => 'Micron_5200', 'type' => 'SSD', 'serialNum' => 'SER-SSD', 'smartStatus' => 'OK', 'temperature' => 51],
-        ['device' => '/dev/sdd', 'name' => 'USB_STICK', 'type' => 'HD', 'serialNum' => 'SER-USB', 'smartStatus' => 'UNKNOWN', 'temperature' => null],
+        ['device' => '/dev/sda', 'name' => 'WDC_1', 'type' => 'HD', 'serialNum' => 'SER-WDC', 'size' => 8001563222016, 'firmwareRevision' => '83.H0A83', 'interfaceType' => 'SATA', 'smartStatus' => 'OK', 'temperature' => 34],
+        ['device' => '/dev/sdb', 'name' => 'ST4000_LOST', 'type' => 'HD', 'serialNum' => 'SER-LOST', 'size' => 4000787030016, 'firmwareRevision' => '0001', 'interfaceType' => 'SATA', 'smartStatus' => 'UNKNOWN', 'temperature' => 41],
+        ['device' => '/dev/sdc', 'name' => 'Micron_5200', 'type' => 'SSD', 'serialNum' => 'SER-SSD', 'size' => 960197124096, 'firmwareRevision' => 'D1MU020', 'interfaceType' => 'SATA', 'smartStatus' => 'OK', 'temperature' => 51],
+        ['device' => '/dev/sdd', 'name' => 'USB_STICK', 'type' => 'HD', 'serialNum' => 'SER-USB', 'size' => 32000000000, 'firmwareRevision' => '1.0', 'interfaceType' => 'USB', 'smartStatus' => 'UNKNOWN', 'temperature' => null],
     ]],
     str_contains($q, 'logFiles {') => ['logFiles' => [
         ['name' => 'syslog', 'path' => '/var/log/syslog', 'size' => 24000, 'modifiedAt' => gmdate('c')],
@@ -355,11 +385,11 @@ $data = match (true) {
         'totalLines' => 2, 'startLine' => 1,
     ]],
     str_contains($q, 'flash {') => ['flash' => ['id' => 'f:1', 'vendor' => 'SanDisk', 'product' => 'Cruzer Fit']],
-    str_contains($q, 'plugins {') => ['plugins' => [['name' => 'unraid-api', 'version' => '4.30.0'], ['name' => 'ca.backup', 'version' => '2026.10.01']]],
     str_contains($q, 'container(id:') => ['docker' => ['container' => [
         'id' => 'a:3', 'names' => ['/plex'], 'image' => 'lscr.io/linuxserver/plex:latest', 'command' => '/init',
-        'state' => 'RUNNING', 'status' => 'Up 2 hours (unhealthy)', 'autoStart' => true, 'webUiUrl' => 'http://192.168.1.140:32400/',
-        'isUpdateAvailable' => true, 'isOrphaned' => false, 'sizeRootFs' => 450000000, 'sizeRw' => 12000000, 'sizeLog' => 150000000,
+        'state' => 'RUNNING', 'status' => 'Up 2 hours (unhealthy)', 'autoStart' => true, 'autoStartOrder' => 1, 'autoStartWait' => 5,
+        'webUiUrl' => 'http://192.168.1.140:32400/', 'projectUrl' => 'https://plex.tv', 'supportUrl' => 'https://forums.unraid.net/plex',
+        'isUpdateAvailable' => true, 'isOrphaned' => false, 'isRebuildReady' => false, 'sizeRootFs' => 450000000, 'sizeRw' => 12000000, 'sizeLog' => 150000000,
         'lanIpPorts' => ['192.168.1.140:32400'], 'ports' => [['ip' => '0.0.0.0', 'privatePort' => 32400, 'publicPort' => 32400, 'type' => 'TCP']],
         'mounts' => [['Source' => '/mnt/user/media', 'Destination' => '/media', 'Mode' => 'rw']],
         'tailscaleEnabled' => true, 'tailscaleStatus' => ['online' => true, 'backendState' => 'Running', 'keyExpired' => false, 'keyExpiryDays' => 120, 'webUiUrl' => null],
@@ -375,10 +405,10 @@ $data = match (true) {
     ]]],
     str_contains($q, 'docker') => ['docker' => [
         'containers' => [
-            ['id' => 'a:1', 'hostConfig' => ['networkMode' => 'bridge'], 'names' => ['/cortex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 3 days (unhealthy)', 'autoStart' => true, 'webUiUrl' => 'http://192.168.1.140:3100/', 'isUpdateAvailable' => true],
-            ['id' => 'a:2', 'names' => ['/<img src=x onerror=alert(1)>'], 'image' => 'x', 'state' => 'EXITED', 'status' => 'Exited (1)', 'autoStart' => true, 'webUiUrl' => 'javascript:alert(1)', 'isUpdateAvailable' => false],
-            ['id' => 'a:3', 'hostConfig' => ['networkMode' => 'bridge'], 'names' => ['/plex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 2 hours (unhealthy)', 'autoStart' => true, 'webUiUrl' => 'http://192.168.1.140:32400/', 'isUpdateAvailable' => true],
-            ['id' => 'a:4', 'names' => ['/zombie'], 'image' => 'x', 'state' => 'EXITED', 'status' => 'Dead', 'autoStart' => true, 'webUiUrl' => null, 'isUpdateAvailable' => false],
+            ['id' => 'a:1', 'hostConfig' => ['networkMode' => 'bridge'], 'names' => ['/cortex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 3 days (unhealthy)', 'autoStart' => true, 'autoStartOrder' => 0, 'autoStartWait' => 0, 'webUiUrl' => 'http://192.168.1.140:3100/', 'isUpdateAvailable' => true, 'isOrphaned' => false, 'isRebuildReady' => false],
+            ['id' => 'a:2', 'names' => ['/<img src=x onerror=alert(1)>'], 'image' => 'x', 'state' => 'EXITED', 'status' => 'Exited (1)', 'autoStart' => true, 'webUiUrl' => 'javascript:alert(1)', 'isUpdateAvailable' => false, 'isOrphaned' => true, 'isRebuildReady' => false],
+            ['id' => 'a:3', 'hostConfig' => ['networkMode' => 'bridge'], 'names' => ['/plex'], 'image' => 'x', 'state' => 'RUNNING', 'status' => 'Up 2 hours (unhealthy)', 'autoStart' => true, 'autoStartOrder' => 1, 'autoStartWait' => 5, 'webUiUrl' => 'http://192.168.1.140:32400/', 'isUpdateAvailable' => true, 'isOrphaned' => false, 'isRebuildReady' => false],
+            ['id' => 'a:4', 'names' => ['/zombie'], 'image' => 'x', 'state' => 'EXITED', 'status' => 'Dead', 'autoStart' => true, 'webUiUrl' => null, 'isUpdateAvailable' => false, 'isOrphaned' => false, 'isRebuildReady' => false],
         ],
         'portConflicts' => [
             'lanPorts' => [['lanIpPort' => '192.168.1.140:8080', 'containers' => [['name' => 'app1'], ['name' => 'app2']]]],
@@ -390,11 +420,13 @@ $data = match (true) {
         ['id' => 'vm:1', 'name' => 'win11', 'state' => 'SHUTOFF'],
         ['id' => 'vm:2', 'name' => 'pfsense', 'state' => 'RUNNING'],
     ]]],
-    str_contains($q, 'shares') => ['shares' => [['name' => 'media', 'free' => 8500000000, 'used' => 21000000000]]],
-    default => ['notifications' => ['overview' => ['unread' => ['info' => 1, 'warning' => 1, 'alert' => 0, 'total' => 2]],
+    str_contains($q, 'shares') => ['shares' => [['name' => 'media', 'free' => 8500000000, 'used' => 21000000000, 'cache' => true, 'include' => ['disk1', 'disk2'], 'exclude' => [], 'allocator' => 'highwater', 'floor' => '50GB', 'comment' => 'Media library', 'luksStatus' => null]]],
+    str_contains($q, 'type: ARCHIVE') => ['notifications' => [
+        'overview' => ['archive' => ['info' => 1, 'warning' => 0, 'alert' => 0, 'total' => 1]],
+        'list'     => [['id' => 'arch:1', 'title' => 'Array', 'subject' => 'Parity check finished', 'description' => '0 errors', 'importance' => 'INFO', 'timestamp' => '2026-11-26T10:00:00Z']],
+    ]],
+    default => ['notifications' => ['overview' => ['unread' => ['info' => 1, 'warning' => 1, 'alert' => 0, 'total' => 2], 'archive' => ['total' => 1]],
         'list' => [['id' => 'n:1', 'title' => 'Disk', 'subject' => 'disk2 read errors', 'description' => '3 errors', 'importance' => 'WARNING', 'timestamp' => null],
-            ['id' => 'n:2', 'title' => 'Unraid SMART health [197]', 'subject' => 'Warning: current pending sector is 8', 'description' => 'ST4000 (sdb)', 'importance' => 'WARNING', 'timestamp' => null],
-            ['id' => 'n:3', 'title' => 'Plugin - tailscale [2026.11.21]', 'subject' => 'Notice [MOCK] - Version update 2026.11.21', 'description' => 'A new version of tailscale is available', 'importance' => 'INFO', 'timestamp' => null],
-            ['id' => 'n:4', 'title' => 'Plugin - unlisted.tool [2026.11.01]', 'subject' => 'Notice [MOCK] - Version update 2026.11.01', 'description' => 'A new version is available', 'importance' => 'INFO', 'timestamp' => null]]]],
+            ['id' => 'n:2', 'title' => 'Unraid SMART health [197]', 'subject' => 'Warning: current pending sector is 8', 'description' => 'ST4000 (sdb)', 'importance' => 'WARNING', 'timestamp' => null]]]],
 };
 echo json_encode(['data' => $data]);

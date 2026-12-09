@@ -254,6 +254,7 @@ function cortex_unaddressed_errors(int $limit = 0, bool $includeAcknowledged = f
         'can_ack'                    => $cfg['can_ack'],
         'public_url'                 => $cfg['public_url'],
         'cached'                     => false,
+        'stale'                      => false,
         'time'                       => time(),
     ]];
 }
@@ -287,6 +288,7 @@ function cortex_unaddressed_cached(int $limit = 0, bool $includeAcknowledged = f
                 'can_ack'                    => $cfg['can_ack'],
                 'public_url'                 => $cfg['public_url'],
                 'cached'                     => true,
+                'stale'                      => !$fresh,
                 'time'                       => (int) $cached['time'],
             ]];
         }

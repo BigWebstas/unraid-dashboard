@@ -76,11 +76,11 @@ export function initCortexNavigator(host, ctx) {
 
   function findServerForHost(hostname) {
     if (!hostname) return null;
-    const raw = hostname.trim().toLowerCase();
+    const raw = String(hostname).trim().toLowerCase();
     const short = raw.split('.')[0];
     return (ctx.getServers?.() || []).find(s =>
-      s.key.toLowerCase() === short
-      || s.name.toLowerCase() === short
+      String(s.key ?? '').toLowerCase() === short
+      || String(s.name ?? '').toLowerCase() === short
       || serverHostOf(s.url) === raw
     ) || null;
   }
@@ -116,6 +116,9 @@ export function initCortexNavigator(host, ctx) {
     built = true;
 
     summaryBadge = el('span', 'muted cortex-summary');
+    summaryBadge.addEventListener('click', () => {
+      if (loadError) ctx.say(`Cortex: ${loadError}`, true);
+    });
     bulkAckBtn = el('button', 'small', 'Ack all matching');
     bulkAckBtn.type = 'button';
     bulkAckBtn.id = 'cortex-ack-bulk';
@@ -386,12 +389,14 @@ export function initCortexNavigator(host, ctx) {
     if (!loadedOnce && loading) {
       summaryBadge.textContent = 'Loading…';
       summaryBadge.className = 'muted cortex-summary';
+      summaryBadge.removeAttribute('title');
       bulkAckBtn.hidden = true;
       return;
     }
-    if (loadError) {
+    if (loadError && !signatures.length) {
       summaryBadge.textContent = 'Unavailable';
-      summaryBadge.className = 'bad cortex-summary';
+      summaryBadge.className = 'bad cortex-summary has-error';
+      summaryBadge.title = loadError;
       bulkAckBtn.hidden = true;
       return;
     }
@@ -399,8 +404,11 @@ export function initCortexNavigator(host, ctx) {
     if (errs) parts.push(`${errs} error+`);
     if (meta.filtered_count > 0) parts.push(`${meta.filtered_count} noise filtered`);
     if (meta.candidate_window_truncated) parts.push('window capped');
+    if (loadError) parts.push('refresh failed');
     summaryBadge.textContent = `· ${parts.join(' · ')}`;
-    summaryBadge.className = `cortex-summary ${errs ? 'bad' : unacked.length ? 'warn' : 'muted'}`;
+    summaryBadge.className = `cortex-summary ${errs ? 'bad' : (unacked.length || loadError) ? 'warn' : 'muted'}${loadError ? ' has-error' : ''}`;
+    if (loadError) summaryBadge.title = loadError;
+    else summaryBadge.removeAttribute('title');
 
     const matchingUnacked = filteredList().filter(s => !s.acknowledged_at);
     const showBulk = canAck && !ctx.readOnly && matchingUnacked.length >= 2;
@@ -731,12 +739,13 @@ export function initCortexNavigator(host, ctx) {
     if (manual && refreshBtn) { refreshBtn.setAttribute('aria-busy', 'true'); refreshBtn.disabled = true; }
     if (!loadedOnce && !silent) renderBody();
     let followupLive = false;
+    const requestedCached = !force && !loadedOnce && !includeAck;
     try {
       const qs = new URLSearchParams({ view: 'cortex' });
       if (includeAck) qs.set('include_ack', '1');
       if (manual) qs.set('active', '1');
       if (force) qs.set('force', '1');
-      else if (!loadedOnce && !includeAck) qs.set('cached', '1');
+      else if (requestedCached) qs.set('cached', '1');
       const data = await request(`api.php?${qs.toString()}`);
       if (data.error) throw new Error(data.error);
       signatures = Array.isArray(data.signatures) ? data.signatures : [];
@@ -757,13 +766,16 @@ export function initCortexNavigator(host, ctx) {
       syncHosts();
       emitSummary();
       renderBody();
-      // If initial paint came from an older cached snapshot (>45s), refresh live in the background.
-      if (data.cached && data.time && (Date.now() / 1000 - data.time) > 45) {
+      // If initial paint came from a stale cached snapshot, refresh live in the background.
+      const isStale = data.stale === true
+        || (data.stale === undefined && data.time && (Date.now() / 1000 - data.time) > 90);
+      if (requestedCached && data.cached && isStale) {
         followupLive = true;
       }
     } catch (e) {
-      loadError = e.message;
+      loadError = e?.message || 'Could not reach Cortex';
       loadedOnce = true;
+      if (manual && signatures.length) ctx.say(`Cortex refresh failed: ${loadError}`, true);
       renderBody();
     } finally {
       loading = false;

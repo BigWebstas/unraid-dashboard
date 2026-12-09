@@ -107,6 +107,14 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
 
   let charts = [];
   const syncHoverAll = () => { for (const c of charts) c.drawHover(); };
+  // Touch devices don't reliably fire pointerleave; tapping outside a plot dismisses the crosshair.
+  document.addEventListener('pointerdown', e => {
+    if (sharedCursor !== null && !e.target.closest?.('.plot')) {
+      sharedCursor = null;
+      hoverOwner = null;
+      syncHoverAll();
+    }
+  });
 
   const nearest = visible => sharedCursor === null ? null : visible.reduce((a, b) => !a || Math.abs(b.t - sharedCursor) < Math.abs(a.t - sharedCursor) ? b : a, null);
 
@@ -165,6 +173,10 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
 
   // One line per server in its own color.
   const serverSeries = value => () => names.map(([key, name], i) => ({ id: key, server: key, name, cls: `s${i % 6 + 1}`, read: s => value(s.v?.[key]) }));
+  // Only include servers that report at least one sample for optional metrics (e.g. UPS wattage, swap).
+  const optionalServerSeries = value => () => names
+    .map(([key, name], i) => ({ id: key, server: key, name, cls: `s${i % 6 + 1}`, read: s => value(s.v?.[key]) }))
+    .filter(x => samples.some(s => has(x.read(s))));
   // One line per graphics card: its server's color, dashed for that server's further cards.
   const gpuSeries = field => () => names.flatMap(([key, name], i) => (gpus[key]?.list || []).map((g, n) => ({
     id: `${key}#${n}`, server: key, name: `${name} ${g.name}`, cls: `s${i % 6 + 1}${n ? ' alt' : ''}`, read: s => s.v?.[key]?.[`gpu${n}_${field}`] ?? null,
@@ -508,9 +520,17 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
     into.append(node('figure', 'chart interfaces', node('figcaption', '', 'Network interfaces (now)'), body, status));
     function draw() {
       const newest = samples.length ? samples[samples.length - 1].t : Date.now();
+      const fmtSpeed = mbps => !mbps ? '' : mbps >= 1000 ? `${mbps % 1000 === 0 ? mbps / 1000 : (mbps / 1000).toFixed(1)}G` : `${mbps}M`;
       const rows = names.flatMap(([key, name], i) => hidden.has(key) || !ifaces[key] || newest - ifaces[key].t >= 150000 ? []
-        : ifaces[key].list.map(f => node('tr', '', node('td', '', node('span', `key s${i % 6 + 1}`), name), node('td', '', f.name), node('td', '', f.state || '–'),
-          node('td', 'num', share(f.util)), node('td', 'num', count(f.drops)), node('td', 'num', count(f.errors)))));
+        : ifaces[key].list.map(f => {
+          const spd = fmtSpeed(f.speed);
+          const stateText = [f.state || '–', spd].filter(Boolean).join(' · ');
+          const tr = node('tr', '', node('td', '', node('span', `key s${i % 6 + 1}`), name), node('td', '', f.name), node('td', '', stateText),
+            node('td', 'num', share(f.util)), node('td', 'num', count(f.drops)), node('td', 'num', count(f.errors)));
+          const tip = [f.ip && `IP ${f.ip}`, spd && `Speed ${spd}${f.duplex ? ` ${f.duplex}` : ''}`, f.mtu && `MTU ${f.mtu}`].filter(Boolean).join(' · ');
+          if (tip) tr.title = tip;
+          return tr;
+        }));
       body.replaceChildren(...(rows.length ? [node('table', '',
         node('tr', '', ...['Server', 'Interface', 'State', 'Use', 'Dropped', 'Errors'].map(h => node('th', '', h))), ...rows)] : []));
       status.textContent = hiddenAll() ? 'All servers are hidden. Select one in a graph legend above.' : 'Collecting samples…';
@@ -643,11 +663,13 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
     ])),
     inGroup('usage', coreMap),
     inGroup('usage', () => chart('CPU power', v => v?.power ?? null, watts, 0, 20)),
+    inGroup('usage', () => chart('UPS power', null, watts, 0, 50, null, optionalServerSeries(v => v?.ups_power ?? null))),
     inGroup('usage', () => chart('Memory usage', v => v?.mem ?? null, percent, 100)),
     inGroup('usage', () => stacked('Memory breakdown', [
       { label: 'In use', value: v => v.mem },
       { label: 'Reclaimable cache', value: v => v.mem_cache },
     ])),
+    inGroup('usage', () => chart('Swap usage', null, percent, 100, 0, null, optionalServerSeries(v => v?.swap ?? null))),
     inGroup('usage', () => chart('GPU usage', null, percent, 100, 0, null, gpuSeries('util'))),
     inGroup('usage', () => chart('GPU memory', null, percent, 100, 0, null, gpuSeries('mem'))),
     inGroup('usage', gpuTable),
@@ -830,6 +852,11 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
   // Instant initial paint from server-side metrics-history.php, followed by live 5s updates.
   loadRange().then(() => pollLive(true));
   setInterval(() => pollLive(false), EVERY);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && chartsVisible && view !== 'servers' && Date.now() - lastLiveAt >= EVERY) {
+      pollLive(false);
+    }
+  });
 
   return {
     setVisible(shown) {
@@ -854,14 +881,14 @@ function startCharts(host, rangeHost, fetchMetrics, fetchContainers, categoryHos
       const visible = samples.filter(s => endT - s.t <= win);
       const cards = Math.max(0, ...Object.values(gpus).map(g => g.list.length));
       const gpuCols = [...Array(cards).keys()].flatMap(n => [`gpu${n}_util`, `gpu${n}_mem`, `gpu${n}_temp`]);
-      const rows = ['timestamp,server,cpu_pct,mem_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c,cpu_power_w,cpu_user_pct,cpu_system_pct,mem_cache_pct,net_drops_per_min,net_errors_per_min,link_use_pct' + gpuCols.map(k => `,${k}`).join('')];
+      const rows = ['timestamp,server,cpu_pct,mem_pct,swap_pct,rx_bps,tx_bps,disk_temp_c,cpu_temp_c,cpu_power_w,ups_power_w,cpu_user_pct,cpu_system_pct,mem_cache_pct,net_drops_per_min,net_errors_per_min,link_use_pct' + gpuCols.map(k => `,${k}`).join('')];
       const esc = v => (v === null || v === undefined ? '' : String(v));
       for (const s of visible) {
         const iso = new Date(s.t).toISOString();
         for (const [k, name] of names) {
           const v = s.v?.[k];
           if (!v) continue;
-          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp), esc(v.power), esc(v.cpu_user), esc(v.cpu_sys), esc(v.mem_cache), esc(v.net_drops), esc(v.net_errors), esc(v.link_util), ...gpuCols.map(k => esc(v[k]))].join(','));
+          rows.push([iso, `"${String(name).replace(/"/g, '""')}"`, esc(v.cpu), esc(v.mem), esc(v.swap), esc(v.rx), esc(v.tx), esc(v.disk_temp), esc(v.cpu_temp), esc(v.power), esc(v.ups_power), esc(v.cpu_user), esc(v.cpu_sys), esc(v.mem_cache), esc(v.net_drops), esc(v.net_errors), esc(v.link_util), ...gpuCols.map(k => esc(v[k]))].join(','));
         }
       }
       return { csv: rows.join('\n') + '\n', label: windowSec > 86400 ? `${Math.round(windowSec / 86400)}d` : windowSec >= 3600 ? `${Math.round(windowSec / 3600)}h` : `${Math.round(windowSec / 60)}m`, count: rows.length - 1 };

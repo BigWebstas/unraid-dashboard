@@ -4,7 +4,6 @@ require __DIR__ . '/path.php';
 require APP_DIR . '/lib.php';
 require APP_DIR . '/unraid.php';
 require APP_DIR . '/containers.php';
-require APP_DIR . '/plugins.php';
 require APP_DIR . '/alerts.php';
 require APP_DIR . '/ai.php';
 require APP_DIR . '/cortex.php';
@@ -128,6 +127,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'container
     [$status, $result] = container_details($servers[$key], $id);
     if ($status !== 200) {
         fail($status, is_string($result) ? $result : 'Could not fetch container details');
+    }
+    header('Content-Type: application/json');
+    echo json_encode($result);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['view'] ?? '') === 'archived_notifications') {
+    $_SESSION['seen'] = time();
+    session_write_close();
+    $key = is_string($_GET['server'] ?? null) ? $_GET['server'] : '';
+    $limit = is_numeric($_GET['limit'] ?? null) ? (int) $_GET['limit'] : 50;
+    if (!isset($servers[$key])) {
+        fail(400, 'Bad request');
+    }
+    [$status, $result] = archived_notifications($servers[$key], $limit);
+    if ($status !== 200) {
+        fail($status, is_string($result) ? $result : 'Could not fetch archived notifications');
     }
     header('Content-Type: application/json');
     echo json_encode($result);
@@ -305,7 +321,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $ai = ai_config();
     $cortex = cortex_config();
     $snap = status_all_cached($servers, $cachedOnly, $force, $refreshSlow);
-    $status = attach_glances_links(attach_plugin_updates(attach_cached_triage($snap['servers'], $ai)), $servers);
+    $status = attach_glances_links(attach_cached_triage($snap['servers'], $ai), $servers);
     $cfg = alert_config();
     $rawAlerts = evaluate_alerts($status, $cfg);
     if (!$snap['cached']) {
@@ -562,24 +578,8 @@ if ($action === 'ai_diagnose_logs' || $action === 'ai_diagnose_syslog') {
     exit;
 }
 
-if ($action === 'plugin_update' || $action === 'plugin_status') {
-    set_time_limit(150);
-    $plugin = is_string($in['plugin'] ?? null) ? $in['plugin'] : '';
-    if (!isset($servers[$key]) || $plugin === '') {
-        fail(400, 'Bad request');
-    }
-    [$status, $result] = $action === 'plugin_update'
-        ? plugin_update($servers[$key], $key, $plugin)
-        : plugin_status($servers[$key], $key, $plugin, $id);
-    if ($status !== 200) {
-        fail($status, is_string($result) ? $result : 'Plugin update failed');
-    }
-    header('Content-Type: application/json');
-    echo json_encode($result);
-    exit;
-}
-
-$noIdActions = ['dismiss_all', 'dismiss_selected', 'docker_start_stopped', 'docker_restart_unhealthy',
+$noIdActions = ['dismiss_all', 'dismiss_selected', 'unarchive_all', 'delete_archived_notifications',
+    'docker_start_stopped', 'docker_restart_unhealthy',
     'docker_remove_dead', 'docker_update_all', 'docker_refresh_digests', 'server_maintenance',
     'parity_start', 'parity_start_correct', 'parity_pause', 'parity_resume', 'parity_cancel', 'array_start', 'array_stop'];
 
@@ -591,6 +591,9 @@ set_time_limit(150);
 [$status, $message] = match (true) {
     $action === 'server_maintenance'                                        => server_maintenance_action($key, $servers[$key]['name'], $minutes),
     in_array($action, ['dismiss', 'dismiss_selected', 'dismiss_all'], true) => notification_action($servers[$key], $action, $id, $ids, $importance),
+    in_array($action, ['unarchive_notification', 'unarchive_all', 'delete_archived_notifications'], true)
+                                                                            => archived_notification_action($servers[$key], $action, $id, $importance),
+    $action === 'disk_clear_stats'                                          => disk_clear_stats($servers[$key], $id),
     $action === 'docker_refresh_digests'                                    => docker_refresh_digests($servers[$key]),
     $action === 'docker_autostart'                                          => container_autostart($servers[$key], $id, (bool) ($in['autoStart'] ?? false)),
     str_starts_with($action, 'docker_')                                     => docker_bulk_action($servers[$key], $action),

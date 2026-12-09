@@ -4,24 +4,34 @@ require_once __DIR__ . '/history.php';
 
 // Each section is its own query so a missing permission or schema difference only blanks that card.
 const SECTIONS = [
-    'system'         => '{ info { os { uptime } versions { core { unraid } } } }',
-    'metrics'        => '{ metrics { cpu { percentTotal } memory { percentTotal total available } } }',
-    'array'          => '{ array { state capacity { kilobytes { free used total } }
-        parities { name status temp numErrors rotational }
-        disks { name status temp numErrors fsSize fsUsed rotational }
-        caches { name status temp numErrors fsSize fsUsed rotational }
+    'system'           => '{ info { time os { uptime kernel uefi fqdn } versions { core { unraid api kernel } } } }',
+    'metrics'          => '{ metrics { cpu { percentTotal } memory { percentTotal total available swapTotal swapUsed percentSwapTotal } } }',
+    'array'            => '{ array { state capacity { kilobytes { free used total } }
+        parities { id name status temp numErrors numReads numWrites rotational isSpinning fsType transport }
+        disks { id name status temp numErrors numReads numWrites fsSize fsUsed rotational isSpinning fsType transport warning critical }
+        caches { id name status temp numErrors numReads numWrites fsSize fsUsed rotational isSpinning fsType transport warning critical }
         parityCheckStatus { status date errors progress running paused speed correcting } } }',
-    'parity_history' => '{ parityHistory { date duration speed status errors } }',
-    'disks'          => '{ disks { device name type serialNum smartStatus temperature } }',
-    'ups'            => '{ upsDevices { id name model status battery { chargeLevel estimatedRuntime health } power { loadPercentage currentPower nominalPower } } }',
-    'flash'          => '{ flash { id vendor product } }',
-    'plugins'        => '{ plugins { name version } }',
-    'docker'         => '{ docker { containers { id names image state status autoStart webUiUrl isUpdateAvailable hostConfig { networkMode } }
+    'parity_history'   => '{ parityHistory { date duration speed status errors } }',
+    'disks'            => '{ disks { device name type serialNum size firmwareRevision interfaceType smartStatus temperature } }',
+    'ups'              => '{ upsDevices { id name model status battery { chargeLevel estimatedRuntime health } power { loadPercentage currentPower nominalPower inputVoltage outputVoltage } } }',
+    'flash'            => '{ flash { id vendor product } }',
+    'docker'           => '{ docker { containers { id names image state status autoStart autoStartOrder autoStartWait webUiUrl isUpdateAvailable isOrphaned isRebuildReady hostConfig { networkMode } }
         portConflicts { lanPorts { lanIpPort containers { name } } containerPorts { privatePort type containers { id name } } } } }',
-    'vms'            => '{ vms { domains { id name state } } }',
-    'shares'         => '{ shares { name free used } }',
-    'notifications'  => '{ notifications { overview { unread { info warning alert total } }
+    'vms'              => '{ vms { domains { id name state } } }',
+    'shares'           => '{ shares { name free used cache include exclude allocator floor comment luksStatus } }',
+    'notifications'    => '{ notifications { overview { unread { info warning alert total } archive { total } }
         list(filter: { type: UNREAD, offset: 0, limit: 40 }) { id title subject description importance timestamp } } }',
+    // Optional & slow sections (cached in slow-cache.php; missing scopes or older schemas are ignored).
+    'hardware'         => '{ hardware: info { cpu { brand manufacturer cores threads speed speedmax socket } baseboard { manufacturer model memMax memSlots } memory { layout { size bank type clockSpeed manufacturer formFactor } } devices { gpu { vendorname class type blacklisted } pci { type vendorname productname blacklisted } usb { name bus device } } versions { core { unraid api kernel } packages { docker nginx php openssl } } } }',
+    'net_ifaces'       => '{ netIfaces: info { networkInterfaces { name description operstate speed duplex mtu vlanId ipAddress ipv4Addresses { address netmask } ipv6Addresses { address } useDhcp gateway } } }',
+    'services'         => '{ services { id name online version uptime { timestamp } } }',
+    'registration'     => '{ registration { type state expiration updateExpiration } }',
+    'vars'             => '{ vars { timeZone useNtp ntpServer1 safeMode configValid configError useSsh useTelnet shareMoverSchedule spindownDelay } }',
+    'assignable_disks' => '{ assignableDisks { device name type size interfaceType firmwareRevision smartStatus temperature } }',
+    'docker_networks'  => '{ dockerNetworks: docker { networks { id name driver scope internal enableIPv6 ipam containers } } }',
+    'rclone'           => '{ rclone { remotes { name type } } }',
+    'cloud'            => '{ cloud { error apiKey { valid } relay { status } minigraphql { status } cloud { status } } }',
+    'boot_devices'     => '{ bootInfo: array { bootDevices { name device status temp fsType transport } } }',
 ];
 
 function gql_handle(array $server, string $query, array $variables = [], int $timeout = 12): CurlHandle
@@ -102,11 +112,12 @@ function uplinks(array $server, array $all): array
     return array_values(array_filter($all, fn($n) => preg_match($pattern, $n['name'])));
 }
 
-/** Extract max CPU and Disk/NVMe temperatures (in °C) from metrics.temperature.sensors. */
+/** Extract max CPU/Disk temperatures (in °C) and extra hardware sensors from metrics.temperature.sensors. */
 function extract_temps(array $sensors): array
 {
     $cpu = null;
     $disk = null;
+    $extra = [];
     foreach ($sensors as $s) {
         $val = $s['current']['value'] ?? null;
         if (!is_numeric($val)) {
@@ -121,17 +132,38 @@ function extract_temps(array $sensors): array
             $cpu = $cpu === null ? $c : max($cpu, $c);
         } elseif ($type === 'DISK' || $type === 'NVME') {
             $disk = $disk === null ? $c : max($disk, $c);
+        } else {
+            $name = trim((string) ($s['name'] ?? ''));
+            if ($name !== '') {
+                $extra[] = [
+                    'name'     => $name,
+                    'type'     => $type !== '' ? $type : 'OTHER',
+                    'location' => is_string($s['location'] ?? null) ? $s['location'] : null,
+                    'temp'     => round($c, 1),
+                    'warning'  => is_numeric($s['warning'] ?? null) ? round((float) $s['warning'], 1) : null,
+                    'critical' => is_numeric($s['critical'] ?? null) ? round((float) $s['critical'], 1) : null,
+                ];
+            }
         }
     }
     return [
         'cpu_temp'  => $cpu !== null ? round($cpu, 1) : null,
         'disk_temp' => $disk !== null ? round($disk, 1) : null,
+        'sensors'   => $extra,
     ];
 }
 
 // Slow or optional sections cached for 10 minutes in app/data/slow-cache.php so SMART scans
 // and forbidden optional scopes never block 30-second dashboard refreshes.
-const SLOW_SECTIONS = ['disks', 'parity_history', 'flash', 'plugins', 'ups'];
+const SLOW_SECTIONS = [
+    'disks', 'parity_history', 'flash', 'ups',
+    'hardware', 'net_ifaces', 'services', 'registration', 'vars',
+    'assignable_disks', 'docker_networks', 'rclone', 'cloud', 'boot_devices',
+];
+const OPTIONAL_SECTIONS = [
+    'hardware', 'net_ifaces', 'services', 'registration', 'vars',
+    'assignable_disks', 'docker_networks', 'rclone', 'cloud', 'boot_devices',
+];
 const SLOW_CACHE_TTL = 600;
 const CPU_TEMP_TTL = 60;
 // How long a drive must stay UNKNOWN before it is reported; longer than one slow-cache cycle.
@@ -188,16 +220,32 @@ function net_counter(array $net, array $fields): ?float
     return $net ? $sum : null;
 }
 
-/** State and lifetime error counters of each uplink, for the interface table. */
-function interface_health(array $net): array
+/** State, link metadata, and lifetime error counters of each uplink, for the interface table. */
+function interface_health(array $net, array $infoIfaces = []): array
 {
-    return array_map(fn($n) => [
-        'name'   => $n['name'],
-        'state'  => $n['operstate'] ?? null,
-        'util'   => is_numeric($n['utilizationPercent'] ?? null) ? round((float) $n['utilizationPercent'], 2) : null,
-        'drops'  => net_counter([$n], ['receiveDropped', 'transmitDropped']),
-        'errors' => net_counter([$n], ['receiveErrors', 'transmitErrors']),
-    ], array_values($net));
+    $byName = [];
+    foreach ($infoIfaces as $inf) {
+        if (is_array($inf) && is_string($inf['name'] ?? null)) {
+            $byName[$inf['name']] = $inf;
+        }
+    }
+    return array_map(function ($n) use ($byName) {
+        $inf = $byName[$n['name'] ?? ''] ?? [];
+        $ip = is_string($inf['ipAddress'] ?? null) && $inf['ipAddress'] !== ''
+            ? $inf['ipAddress']
+            : ($inf['ipv4Addresses'][0]['address'] ?? null);
+        return [
+            'name'   => $n['name'],
+            'state'  => $n['operstate'] ?? null,
+            'util'   => is_numeric($n['utilizationPercent'] ?? null) ? round((float) $n['utilizationPercent'], 2) : null,
+            'drops'  => net_counter([$n], ['receiveDropped', 'transmitDropped']),
+            'errors' => net_counter([$n], ['receiveErrors', 'transmitErrors']),
+            'speed'  => is_numeric($inf['speed'] ?? null) && (int) $inf['speed'] > 0 ? (int) $inf['speed'] : null,
+            'ip'     => is_string($ip) ? $ip : null,
+            'mtu'    => is_numeric($inf['mtu'] ?? null) ? (int) $inf['mtu'] : null,
+            'duplex' => is_string($inf['duplex'] ?? null) ? $inf['duplex'] : null,
+        ];
+    }, array_values($net));
 }
 
 /**
@@ -282,19 +330,22 @@ function gpu_all(array $servers): array
     return $out;
 }
 
-/** CPU, memory, power, temperatures and uplink network counters. */
+/** CPU, memory, swap, power, UPS wattage, temperatures and uplink network counters. */
 function metrics_all(array $servers, bool $refreshCpuTemp = false): array
 {
     $fastQuery = '{ metrics { cpu { percentTotal cpus { percentTotal percentUser percentSystem percentNice percentIrq } }
-        memory { percentTotal total available free } network { name operstate bytesReceived bytesSent receiveErrors transmitErrors
+        memory { percentTotal total available free swapTotal swapUsed percentSwapTotal } network { name operstate bytesReceived bytesSent receiveErrors transmitErrors
         receiveDropped transmitDropped utilizationPercent lastUpdated } } }';
     $packageQuery = '{ info { cpu { packages { totalPower temp } } } }';
     $diskTempQuery = '{ array { parities { temp } disks { temp } caches { temp } } }';
-    $cpuTempQuery = '{ metrics { temperature { sensors { type current { value unit } } } } }';
+    $cpuTempQuery = '{ metrics { temperature { sensors { name type location current { value unit } warning critical } } } }';
+    $upsPowerQuery = '{ upsDevices { power { currentPower loadPercentage } } }';
 
     $now = time();
     $tempCache = read_data_file('temp-cache.php', ['servers' => []]);
     $cachedTemps = is_array($tempCache['servers'] ?? null) ? $tempCache['servers'] : [];
+    $slowCache = read_data_file('slow-cache.php', ['servers' => []]);
+    $cachedSlow = is_array($slowCache['servers'] ?? null) ? $slowCache['servers'] : [];
 
     $jobs = [];
     $queriedTemp = [];
@@ -305,10 +356,14 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
         $jobs["$key|fast"] = [$server, $fastQuery, 8];
         $jobs["$key|disk"] = [$server, $diskTempQuery, 6];
         $jobs["$key|pkg"] = [$server, $packageQuery, 6];
-        // The sensor query is slow, so it runs at most once a minute, and not at all while the
-        // faster queries above supplied both temperatures last time.
+        // Poll UPS wattage only for servers known to have UPS devices (or before slow-cache runs).
+        $slowSec = $cachedSlow[$key]['sections'] ?? null;
+        if ($slowSec === null || !empty($slowSec['upsDevices'])) {
+            $jobs["$key|ups"] = [$server, $upsPowerQuery, 5];
+        }
+        // The sensor query is slow, so it runs at most once a minute (and refreshes extra sensors every 5m).
         $age = $now - (int) ($cachedTemps[$key]['sensors_at'] ?? 0);
-        if ($refreshCpuTemp || (empty($cachedTemps[$key]['skip_sensors']) && $age >= CPU_TEMP_TTL)) {
+        if ($refreshCpuTemp || (empty($cachedTemps[$key]['skip_sensors']) && $age >= CPU_TEMP_TTL) || $age >= 300) {
             $jobs["$key|temp"] = [$server, $cpuTempQuery, 12];
             $queriedTemp[$key] = true;
         }
@@ -337,6 +392,18 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
             }
         }
 
+        // UPS total wattage draw (null if no UPS reports currentPower).
+        $upsPower = null;
+        foreach ($results["$key|ups"]['data']['upsDevices'] ?? [] as $u) {
+            $pw = $u['power']['currentPower'] ?? null;
+            if (is_numeric($pw) && (float) $pw >= 0) {
+                $upsPower = ($upsPower ?? 0.0) + (float) $pw;
+            }
+        }
+        if ($upsPower !== null) {
+            $upsPower = round($upsPower, 1);
+        }
+
         // CPU temp from the package readings, else from the sensor query (also a disk_temp fallback).
         $pkg = cpu_packages($results["$key|pkg"]['data']['info']['cpu']['packages'] ?? null);
         $skipSensors = $pkg['temp'] !== null && $diskTemp !== null;
@@ -345,6 +412,7 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
         $prevAt = (int) ($prev['at'] ?? 0);
         $freshCpu = $pkg['temp'];
         $sensorsAt = (int) ($prev['sensors_at'] ?? 0);
+        $extraSensors = is_array($prev['sensors'] ?? null) ? $prev['sensors'] : [];
         if (!empty($queriedTemp[$key])) {
             $sensorsAt = $now;
             $sensors = $results["$key|temp"]['data']['metrics']['temperature']['sensors'] ?? null;
@@ -352,6 +420,7 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
                 $extracted = extract_temps($sensors);
                 $freshCpu ??= $extracted['cpu_temp'];
                 $diskTemp ??= $extracted['disk_temp'];
+                $extraSensors = $extracted['sensors'];
             }
         }
         // Keep the previous reading for up to 5m if a source hiccups under high load.
@@ -361,19 +430,27 @@ function metrics_all(array $servers, bool $refreshCpuTemp = false): array
             'cpu_temp'     => $cpuTemp,
             'sensors_at'   => $sensorsAt,
             'skip_sensors' => $skipSensors,
+            'sensors'      => $extraSensors,
         ];
         $cores = cpu_cores($m['cpu']['cpus'] ?? []);
-        $interfaces = interface_health($net);
+        $infoIfaces = $cachedSlow[$key]['sections']['netIfaces']['networkInterfaces'] ?? [];
+        $interfaces = interface_health($net, is_array($infoIfaces) ? $infoIfaces : []);
         $utils = array_filter(array_column($interfaces, 'util'), 'is_numeric');
+        $swapTotal = (float) ($m['memory']['swapTotal'] ?? 0);
+        $swapPct = $swapTotal > 0 && is_numeric($m['memory']['percentSwapTotal'] ?? null)
+            ? round((float) $m['memory']['percentSwapTotal'], 1)
+            : null;
 
         $out[] = [
             'key'       => $key,
             'name'      => $server['name'],
             'cpu'       => isset($m['cpu']['percentTotal']) ? round((float) $m['cpu']['percentTotal'], 1) : null,
             'mem'       => isset($m['memory']['percentTotal']) ? round((float) $m['memory']['percentTotal'], 1) : null,
+            'swap'      => $swapPct,
             'cpu_temp'  => $cpuTemp,
             'disk_temp' => $diskTemp,
             'power'     => $pkg['power'],
+            'ups_power' => $upsPower,
             'cpu_user'  => $cores['user'],
             'cpu_sys'   => $cores['system'],
             'mem_cache' => mem_cache_percent($m['memory'] ?? null),
@@ -475,11 +552,13 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                     $v[$k] = [
                         'cpu'       => $s['cpu'],
                         'mem'       => $s['mem'],
+                        'swap'      => $s['swap'],
                         'cpu_temp'  => $s['cpu_temp'],
                         'disk_temp' => $s['disk_temp'],
                         'rx'        => $rx,
                         'tx'        => $tx,
                         'power'     => $s['power'],
+                        'ups_power' => $s['ups_power'],
                         'cpu_user'  => $s['cpu_user'],
                         'cpu_sys'   => $s['cpu_sys'],
                         'mem_cache' => $s['mem_cache'],
@@ -506,7 +585,7 @@ function record_and_fetch_metrics(array $servers, int $windowSec = 300, int $sin
                         $b['n'] = $n;
                         foreach ($v as $sk => $sv) {
                             $cur = $b['v'][$sk] ?? [];
-                            foreach (['cpu', 'mem', 'rx', 'tx', 'power', 'cpu_user', 'cpu_sys', 'mem_cache', 'net_drops', 'net_errors', 'link_util', ...preg_grep('/^gpu\d+_(util|mem)$/', array_keys($sv))] as $avgKey) {
+                            foreach (['cpu', 'mem', 'swap', 'rx', 'tx', 'power', 'ups_power', 'cpu_user', 'cpu_sys', 'mem_cache', 'net_drops', 'net_errors', 'link_util', ...preg_grep('/^gpu\d+_(util|mem)$/', array_keys($sv))] as $avgKey) {
                                 if ($sv[$avgKey] !== null) {
                                     $cur[$avgKey] = isset($cur[$avgKey])
                                         ? round((($cur[$avgKey] * ($n - 1)) + $sv[$avgKey]) / $n, 1)
@@ -704,11 +783,11 @@ function status_all(array $servers, bool $refreshSlow = false): array
         }
         // Optional or service-disabled sections are not faults.
         $err = (string) ($r['error'] ?? '');
-        $ignorable = ($section === 'vms' && str_contains($err, 'VMs are not available'))
+        $ignorable = in_array($section, OPTIONAL_SECTIONS, true)
+            || ($section === 'vms' && str_contains($err, 'VMs are not available'))
             || ($section === 'parity_history' && (str_contains($err, 'not found') || str_contains($err, 'Forbidden')))
             || ($section === 'ups' && (str_contains($err, 'Forbidden') || str_contains($err, 'not available')))
             || ($section === 'flash' && str_contains($err, 'Forbidden'))
-            || ($section === 'plugins' && str_contains($err, 'Forbidden'))
             || ($section === 'disks' && $err === 'Unreachable');
         if ($r['error'] && !$ignorable) {
             $out[$key]['errors'][$section] = $r['error'];
@@ -747,6 +826,10 @@ function status_all(array $servers, bool $refreshSlow = false): array
                 $v['protected'] = in_array(strtolower((string) ($v['name'] ?? '')), $protectedVms, true);
             }
             unset($v);
+        }
+        $srvTime = is_string($s['sections']['info']['time'] ?? null) ? strtotime($s['sections']['info']['time']) : false;
+        if ($srvTime !== false && $srvTime > 0) {
+            $s['clock_skew_sec'] = $srvTime - time();
         }
     }
     unset($s);
@@ -799,6 +882,9 @@ function attach_cpu_temps(array $status): array
         $t = $cache['servers'][$s['key']] ?? null;
         if (!empty($s['reachable']) && isset($t['cpu_temp'], $t['at']) && time() - (int) $t['at'] < 300) {
             $s['cpu_temp'] = $t['cpu_temp'];
+        }
+        if (!empty($s['reachable']) && !empty($t['sensors']) && is_array($t['sensors']) && isset($t['sensors_at']) && time() - (int) $t['sensors_at'] < 900) {
+            $s['sensors'] = $t['sensors'];
         }
     }
     unset($s);
@@ -956,7 +1042,7 @@ function run_container_mutation(array $server, string $id, string $action): arra
 /** @return array{0: int, 1: string} HTTP status and message */
 function container_action(array $server, string $id, string $action): array
 {
-    if (!in_array($action, ['start', 'stop', 'restart', 'remove', 'remove_dead', 'update'], true)) {
+    if (!in_array($action, ['start', 'stop', 'restart', 'pause', 'unpause', 'remove', 'remove_dead', 'update'], true)) {
         return [400, 'Unknown action'];
     }
     // Look the container up fresh: the id from the browser is never trusted on its own.
@@ -1079,7 +1165,7 @@ function container_details(array $server, string $id): array
     if (!$exists) {
         return [$list['error'] ? 502 : 404, $list['error'] ?? 'No such container'];
     }
-    $q = 'query($id: PrefixedID!) { docker { container(id: $id) { id names image command state status autoStart webUiUrl isUpdateAvailable isOrphaned sizeRootFs sizeRw sizeLog lanIpPorts ports { ip privatePort publicPort type } mounts tailscaleEnabled tailscaleStatus { online backendState keyExpired keyExpiryDays webUiUrl } } } }';
+    $q = 'query($id: PrefixedID!) { docker { container(id: $id) { id names image command state status autoStart autoStartOrder autoStartWait webUiUrl projectUrl supportUrl registryUrl iconUrl isUpdateAvailable isOrphaned isRebuildReady sizeRootFs sizeRw sizeLog lanIpPorts ports { ip privatePort publicPort type } mounts tailscaleEnabled tailscaleStatus { online backendState keyExpired keyExpiryDays webUiUrl } } } }';
     $r = gql($server, $q, ['id' => $id], 15);
     if ($r['error'] || empty($r['data']['docker']['container'])) {
         return [502, $r['error'] ?? 'Could not load container details'];
@@ -1224,7 +1310,6 @@ function probe_server_scopes(array $servers): array
         'logs'          => '{ logFiles { name } }',
         'ups'           => '{ upsDevices { id } }',
         'flash'         => '{ flash { id } }',
-        'plugins'       => '{ plugins { name } }',
     ];
     $jobs = [];
     $out = [];
@@ -1241,9 +1326,7 @@ function probe_server_scopes(array $servers): array
         if (empty($s['api_key'])) {
             continue;
         }
-        // Only asked of servers set up for plugin updates.
-        $own = empty(config()['plugin_urls'][$key]) ? [] : ['plugin updates' => '{ pluginInstallOperations { id } }'];
-        foreach ($probes + $own as $scope => $q) {
+        foreach ($probes as $scope => $q) {
             $jobs["$key|$scope"] = [$s, $q, 8];
         }
     }
@@ -1387,6 +1470,78 @@ function parity_action(array $server, string $action): array
     }
     [$query, $done] = $queries[$action];
     $r = gql($server, $query, [], 30);
+    audit("action=$action server={$server['name']} result=" . ($r['error'] ?? 'ok'));
+    return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: $done"];
+}
+
+/** Clear accumulated I/O and error counters for one array disk. */
+function disk_clear_stats(array $server, string $diskId): array
+{
+    if ($diskId === '' || strlen($diskId) > 200) {
+        return [400, 'Bad disk id'];
+    }
+    $list = gql($server, '{ array { parities { id name } disks { id name } caches { id name } } }', [], 15);
+    $a = $list['data']['array'] ?? null;
+    if (!is_array($a)) {
+        return [502, $list['error'] ?? 'Could not list array disks'];
+    }
+    $found = null;
+    foreach (array_merge($a['parities'] ?? [], $a['disks'] ?? [], $a['caches'] ?? []) as $dk) {
+        if (($dk['id'] ?? '') === $diskId) {
+            $found = $dk;
+            break;
+        }
+    }
+    if (!$found) {
+        return [404, 'No such disk'];
+    }
+    $name = (string) ($found['name'] ?? $diskId);
+    $r = gql($server, 'mutation($id: PrefixedID!) { array { clearArrayDiskStatistics(id: $id) } }', ['id' => $diskId], 20);
+    audit("action=disk_clear_stats server={$server['name']} disk=$name result=" . ($r['error'] ?? 'ok'));
+    return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: cleared statistics for $name"];
+}
+
+/** Fetch archived Unraid notifications for one server. */
+function archived_notifications(array $server, int $limit = 50): array
+{
+    $lim = max(1, min(100, $limit));
+    $q = "query { notifications { overview { archive { info warning alert total } } list(filter: { type: ARCHIVE, offset: 0, limit: $lim }) { id title subject description importance timestamp } } }";
+    $r = gql($server, $q, [], 15);
+    if ($r['error'] && empty($r['data']['notifications'])) {
+        return [502, $r['error']];
+    }
+    $n = $r['data']['notifications'] ?? [];
+    return [200, [
+        'server'   => $server['name'],
+        'overview' => $n['overview']['archive'] ?? ['info' => 0, 'warning' => 0, 'alert' => 0, 'total' => 0],
+        'list'     => is_array($n['list'] ?? null) ? $n['list'] : [],
+    ]];
+}
+
+/** Restore or delete archived notifications on one server. */
+function archived_notification_action(array $server, string $action, string $id = '', ?string $importance = null): array
+{
+    if ($action === 'unarchive_notification') {
+        if ($id === '' || strlen($id) > 400) {
+            return [400, 'Bad notification id'];
+        }
+        $r = gql($server, 'mutation($id: PrefixedID!) { unreadNotification(id: $id) { id } }', ['id' => $id], 20);
+        $done = 'Notification restored to unread';
+    } elseif ($action === 'unarchive_all') {
+        $imp = $importance !== null && $importance !== '' ? strtoupper($importance) : null;
+        if ($imp !== null && !in_array($imp, ['INFO', 'WARNING', 'ALERT'], true)) {
+            return [400, 'Bad importance filter'];
+        }
+        $r = $imp !== null
+            ? gql($server, 'mutation($importance: NotificationImportance) { unarchiveAll(importance: $importance) { unread { total } } }', ['importance' => $imp], 20)
+            : gql($server, 'mutation { unarchiveAll { unread { total } } }', [], 20);
+        $done = 'Archived notifications restored';
+    } elseif ($action === 'delete_archived_notifications') {
+        $r = gql($server, 'mutation { deleteArchivedNotifications { archive { total } } }', [], 20);
+        $done = 'Archived notifications deleted';
+    } else {
+        return [400, 'Unknown action'];
+    }
     audit("action=$action server={$server['name']} result=" . ($r['error'] ?? 'ok'));
     return $r['error'] ? [502, $r['error']] : [200, "{$server['name']}: $done"];
 }

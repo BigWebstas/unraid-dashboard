@@ -28,7 +28,6 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
   'ai'=>['provider'=>'gemini','api_key'=>'test-gemini-key','base_url'=>'http://127.0.0.1:${MOCK}/gemini'],
   'embed'=>['token'=>'${TOKEN}','read_only'=>false,'frame_ancestors'=>[]],
   'cortex'=>['url'=>'http://127.0.0.1:${MOCK}','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
-  'plugin_urls'=>['a'=>['tailscale'=>'https://example.test/tailscale.plg']],
   'servers'=>[
     'a'=>['name'=>'MOCK','url'=>'http://127.0.0.1:${MOCK}','ws_url'=>'http://127.0.0.1:${STATS}','glances_url'=>'http://127.0.0.1:${MOCK}','api_key'=>'test-key','protected'=>['cortex'],'protected_vms'=>['pfsense']],
     'c'=>['name'=>'MOCK2','url'=>'http://127.0.0.1:${MOCK2}','api_key'=>'test-key','protected'=>[],'protected_vms'=>[],'alerts'=>['cpu_temp_warn'=>60]],
@@ -270,11 +269,13 @@ async function tests() {
   ok('legend also hides the server in the breakdown graphs', await js(`[...document.querySelectorAll('.chart.stacked')].every(c => c.querySelector('.multiple').hidden)`));
   await click(Q('.legend-btn'));
   ok('CPU power graph', await eventually(`[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === 'CPU power')?.textContent.includes('86 W')`));
+  ok('UPS power graph', await eventually(`[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === 'UPS power')?.textContent.includes('240 W')`));
+  ok('Swap usage graph', await eventually(`[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === 'Swap usage')?.textContent.includes('13%')`));
   ok('per-core cells', await eventually(`document.querySelector('.core-row')?.querySelectorAll('.core').length === 4`));
   ok('user and system breakdown', await eventually(`document.querySelector('.chart.stacked .multiple-head strong')?.textContent.includes('User 13% · System 6%') && document.querySelectorAll('.chart.stacked path.area').length > 0`));
   ok('memory breakdown', await eventually(`[...document.querySelectorAll('.chart.stacked')][1].textContent.includes('In use 61% · Reclaimable cache 29%')`));
   ok('dropped packets graph', await js(`[...document.querySelectorAll('.chart figcaption')].some(n => n.textContent === 'Dropped packets')`));
-  ok('interface table', await eventually(`(() => { const t = document.querySelector('.chart.interfaces').textContent; return t.includes('br0.3') && t.includes('4.3%') && t.includes('1,234') && !t.includes('docker0'); })()`));
+  ok('interface table', await eventually(`(() => { const t = document.querySelector('.chart.interfaces').textContent; return t.includes('br0.3') && t.includes('1G') && t.includes('4.3%') && t.includes('1,234') && !t.includes('docker0'); })()`));
   const gpuChart = title => `[...document.querySelectorAll('.chart')].find(c => c.querySelector('figcaption').textContent === '${title}')`;
   ok('a graph line per GPU, the second dashed', await eventually(`(() => { const c = ${gpuChart('GPU usage')}; return !c.hidden && c.querySelectorAll('.legend-btn').length === 2 && c.querySelectorAll('.key.alt').length === 1 && c.querySelector('.legend').textContent.includes('MOCK Quadro P620 12%'); })()`));
   ok('GPU table', await eventually(`(() => { const t = document.querySelector('.chart.gpus').textContent; return t.includes('Quadro M2000') && t.includes('73%') && t.includes('69°C') && t.includes('59%'); })()`));
@@ -331,14 +332,24 @@ async function tests() {
   })`);
   ok('parity problems since the last completed check', parityRule === '0,1,1,1,0', parityRule);
 
-  const card = `document.querySelector('#server-a')`;
-  const plugSec = `[...${card}.querySelectorAll('details')].find(d => d.querySelector('summary').textContent.startsWith('Plugin updates'))`;
-  ok('plugin updates listed', await eventually(`(() => { const d = ${plugSec}; return d && d.querySelectorAll('button').length === 1 && d.textContent.includes('unlisted.tool') && d.textContent.includes('no address listed'); })()`));
-  await js(`(() => { const d = ${plugSec}; d.open = true; d.querySelector('button').click(); })()`);
-  ok('plugin update asks first', await js(`document.querySelector('#confirm').open && document.querySelector('#confirm-text').textContent.includes('root access')`));
-  await click(Q('#confirm-yes'));
-  ok('installer output shown as text', await eventually(`document.querySelector('#plugin-meta').textContent === 'Update installed' && document.querySelector('#plugin-body').textContent.includes('<img src=x>') && !document.querySelector('#plugin-body img')`));
-  await click(Q('#plugin-close'));
+  // Extended Unraid API sections & modals
+  ok('swap meter rendered on server card', await js(`[...document.querySelectorAll('#server-a .meter > span:first-child')].some(s => s.textContent === 'Swap')`));
+  ok('unassigned disks section rendered', await js(`document.querySelector('#server-a details[data-key="a-unassigned"]')?.textContent.includes('WDC_SPARE')`));
+  ok('docker networks section rendered', await js(`document.querySelector('#server-a details[data-key="a-docker-nets"]')?.textContent.includes('macvlan')`));
+  ok('services section rendered', await js(`document.querySelector('#server-a details[data-key="a-services"]')?.textContent.includes('unraid-api')`));
+  ok('rclone section rendered', await js(`document.querySelector('#server-a details[data-key="a-rclone"]')?.textContent.includes('b2-backup')`));
+  ok('sensors section rendered', await eventually(`document.querySelector('#server-a details[data-key="a-sensors"]')?.textContent.includes('PCH')`));
+  ok('disk spin dot and clear stats bar present', await js(`!!document.querySelector('#server-a details[data-key="a-disks"] .spin-dot') && !!document.querySelector('#server-a details[data-key="a-disks"] .disk-stats-bar button')`));
+  ok('orphan pill shown on orphaned container', await js(`document.querySelector('#server-a tr[data-row="a:2"]')?.textContent.includes('orphan')`));
+  await click(byText('#server-a h2 button', 'system'));
+  ok('system modal shows hardware, DIMMs, license, and rclone', await eventually(`(() => {
+    const t = document.querySelector('#sys-dialog')?.textContent || '';
+    return document.querySelector('#sys-dialog').open && t.includes('Xeon E-2288G') && t.includes('DIMMA1') && t.includes('PRO') && t.includes('b2-backup');
+  })()`));
+  await click(Q('#sys-close'));
+  await click(byText('#server-a details[data-key="a-alerts"] button', 'Archive'));
+  ok('archived notifications modal lists archived entries', await eventually(`document.querySelector('#archive-dialog').open && document.querySelector('#archive-body')?.textContent.includes('Parity check finished')`));
+  await click(Q('#archive-close'));
 
   // Removal is offered for stopped containers only, behind a confirmation.
   const removeState = await js(`(() => {
@@ -402,7 +413,7 @@ async function tests() {
   ok('problems view hides healthy rows', await js(`(() => {
     const a = document.getElementById('server-a');
     const rows = [...a.querySelectorAll('details[data-key="a-disks"] tr[data-row]')];
-    return !a.querySelector('details[data-key="a-plugins"]') && rows.length > 0 && rows.every(r => r.className);
+    return !a.querySelector('details[data-key="a-services"]') && !a.querySelector('details[data-key="a-plugins"]') && rows.length > 0 && rows.every(r => r.className);
   })()`));
 
   // Search by keyboard, jumping to something the problems view hides
@@ -504,6 +515,21 @@ async function tests() {
   await click(Q('#cortex-ack-btn'));
   ok('cortex unack restores issue to unacknowledged', await eventually(`!document.querySelector('#cortex .cortex-item.is-acked')`));
   await click(Q('#cortex-show-ack'));
+  await eventually(`document.querySelectorAll('#cortex .cortex-item').length === 3 && document.querySelector('#cortex .cortex-summary')?.textContent.includes('3 unacknowledged')`);
+  // A failed refresh while populated must not mark the Cortex panel Unavailable or hide bulk ack.
+  await js(`window.__intercept = url => /view=cortex/.test(url) ? Promise.resolve(new Response('{"error":"Cortex timeout","signatures":[]}', { headers: { 'Content-Type': 'application/json' } })) : undefined`);
+  await click(Q('#cortex-refresh'));
+  ok('cortex refresh failure keeps populated summary and bulk ack', await eventually(`(() => {
+    const s = document.querySelector('#cortex .cortex-summary');
+    return s && s.textContent.includes('3 unacknowledged') && s.textContent.includes('refresh failed') && !s.textContent.includes('Unavailable') && s.title === 'Cortex timeout' && !document.querySelector('#cortex-ack-bulk').hidden && document.querySelectorAll('#cortex .cortex-item').length === 3;
+  })()`));
+  await click(Q('.toast button'));
+  await js('window.__intercept = null');
+  await click(Q('#cortex-refresh'));
+  ok('cortex summary recovers after refresh succeeds', await eventually(`(() => {
+    const s = document.querySelector('#cortex .cortex-summary');
+    return s && s.textContent.includes('3 unacknowledged') && !s.textContent.includes('refresh failed') && !s.title;
+  })()`));
 
   // Layout
   await js(`localStorage.setItem('unraid-open-sections', '["a-docker","a-disks","a-capacity","a-availability","c-vms"]')`);
@@ -519,6 +545,11 @@ async function tests() {
   wide = await wideTables();
   ok('no sideways table scroll on a phone with a wide font', wide.length === 0, wide);
   ok('no page overflow on a phone', await js('document.documentElement.scrollWidth <= 390'));
+  ok('mobile inputs stay >=16px to prevent iOS auto-zoom', await js(`parseFloat(getComputedStyle(document.querySelector('#fleet-search')).fontSize) >= 16`));
+  ok('mobile view tabs are sticky', await js(`getComputedStyle(document.querySelector('#category')).position === 'sticky'`));
+  await click(byText('#server-a h2 button', 'system'));
+  ok('mobile dialogs open full-viewport', await eventually(`document.querySelector('#sys-dialog').open && document.querySelector('#sys-dialog').getBoundingClientRect().width >= 389`));
+  await click(Q('#sys-close'));
 
   // The "offline" and HTTP 500 faults above are faked in the page, so nothing real should be logged.
   // The first tab is the servers; graph tabs hide them, and anything pointing at a server brings the tab back.

@@ -24,77 +24,6 @@ export function initModals(ctx) {
     if (type) typeBox.focus();
   }
 
-  // Plugin update: confirm, install, then follow the installer's output.
-  const pluginDialog = document.getElementById('plugin-dialog');
-  const pluginTitle = document.getElementById('plugin-title');
-  const pluginMeta = document.getElementById('plugin-meta');
-  const pluginBody = document.getElementById('plugin-body');
-  document.getElementById('plugin-close').addEventListener('click', () => pluginDialog.close());
-  let pluginRun = null;
-
-  const pluginPost = body => request('api.php', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': ctx.csrf },
-    body: JSON.stringify(body),
-  });
-
-  async function runPluginUpdate(s, p) {
-    const label = `${p.name} on ${s.name}`;
-    pluginRun = label;
-    pluginTitle.textContent = `Updating ${label}`;
-    pluginMeta.textContent = 'Starting…';
-    pluginMeta.className = 'muted';
-    pluginBody.textContent = '';
-    pluginDialog.showModal();
-    // Closing the dialog leaves the install running, so the result is also announced.
-    const finish = (text, bad) => {
-      pluginMeta.textContent = text;
-      pluginMeta.className = bad ? 'bad' : 'muted';
-      pluginRun = null;
-      ctx.say(`${label}: ${text}`, bad);
-      ctx.refresh();
-    };
-    let operation;
-    try {
-      ({ operation } = await pluginPost({ action: 'plugin_update', server: s.key, plugin: p.name }));
-    } catch (e) {
-      finish(e.message, true);
-      return;
-    }
-    pluginMeta.textContent = 'Installing…';
-    const deadline = Date.now() + 6 * 60 * 1000;
-    let misses = 0;
-    while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 2000));
-      try {
-        const r = await pluginPost({ action: 'plugin_status', server: s.key, plugin: p.name, id: operation });
-        misses = 0;
-        if (r.output.length) {
-          pluginBody.textContent = r.output.join('\n');
-          pluginBody.scrollTop = pluginBody.scrollHeight;
-        }
-        if (r.status === 'SUCCEEDED') return finish('Update installed', false);
-        if (r.status === 'FAILED') return finish('Update failed. See the installer output.', true);
-        if (r.status === 'UNKNOWN') return finish('The server no longer reports this install. Check its Plugins page.', true);
-      } catch (e) {
-        // The server's API can restart while a plugin installs.
-        if (++misses >= 15) return finish(`Lost contact: ${e.message}. Check the server's Plugins page.`, true);
-        pluginMeta.textContent = 'Waiting for the server…';
-      }
-    }
-    return finish('Still running after 6 minutes. Check the server\u2019s Plugins page.', true);
-  }
-
-  function updatePlugin(s, p) {
-    if (pluginRun) {
-      ctx.say(`Wait for the update of ${pluginRun} to finish`, true);
-      pluginDialog.showModal();
-      return;
-    }
-    ask(`Install ${p.name} ${p.version} on ${s.name}? The plugin installer runs with full root access. The update notification is dismissed if it succeeds.`,
-      () => runPluginUpdate(s, p), { verb: 'Update plugin' });
-  }
-
   // Container & system logs modal
   const logsDialog = document.getElementById('logs-dialog');
   const logsTitle = document.getElementById('logs-title');
@@ -349,19 +278,21 @@ export function initModals(ctx) {
     try {
       const data = await request(`api.php?view=container&server=${encodeURIComponent(s.key)}&id=${encodeURIComponent(c.id)}`);
       const ct = data.container;
-      cdMeta.textContent = `${ct.state} · ${ct.status}${ct.isOrphaned ? ' · orphaned' : ''}`;
+      cdMeta.textContent = `${ct.state} · ${ct.status}${ct.isOrphaned ? ' · orphaned' : ''}${ct.isRebuildReady ? ' · rebuild ready' : ''}`;
       const actNodes = [];
       const logsBtn = el('button', 'small', 'View logs');
       logsBtn.type = 'button';
       logsBtn.addEventListener('click', () => { cdDialog.close(); openLogs(s, c); });
       actNodes.push(logsBtn);
-      const webUrl = safeHttpUrl(ct.webUiUrl);
-      if (webUrl) {
-        const a = el('a', 'small-link', 'Open WebUI');
-        a.href = webUrl; a.target = '_blank'; a.rel = 'noreferrer';
-        actNodes.push(a);
+      for (const [label, raw] of [['Open WebUI', ct.webUiUrl], ['Project', ct.projectUrl], ['Support', ct.supportUrl]]) {
+        const u = safeHttpUrl(raw);
+        if (u) {
+          const a = el('a', 'small-link', label);
+          a.href = u; a.target = '_blank'; a.rel = 'noreferrer';
+          actNodes.push(a);
+        }
       }
-      if (!ct.protected) {
+      if (!ct.protected && !ctx.readOnly) {
         const autoBtn = el('button', 'small', ct.autoStart ? 'Turn auto-start OFF' : 'Turn auto-start ON');
         autoBtn.type = 'button';
         autoBtn.addEventListener('click', () => ask(
@@ -373,10 +304,14 @@ export function initModals(ctx) {
       cdActions.replaceChildren(...actNodes);
 
       const logWarn = Number(ct.sizeLog || 0) >= 100 * 1000 * 1000;
+      const autoExtra = [
+        typeof ct.autoStartOrder === 'number' ? `order #${ct.autoStartOrder + 1}` : '',
+        ct.autoStartWait ? `wait ${ct.autoStartWait}s` : '',
+      ].filter(Boolean).join(', ');
       const summaryRows = [
         { cells: ['Image', ct.image || '–'] },
         { cells: ['Command', ct.command || '–'] },
-        { cells: ['Auto-start', ct.autoStart ? 'Enabled' : 'Disabled'] },
+        { cells: ['Auto-start', (ct.autoStart ? 'Enabled' : 'Disabled') + (autoExtra ? ` (${autoExtra})` : '')] },
         { cells: ['RootFS / Writable', `${bytesExact(ct.sizeRootFs)} / ${bytesExact(ct.sizeRw)}`] },
         { bad: logWarn, cells: ['Log size', `${bytesExact(ct.sizeLog)}${logWarn ? ' (large!)' : ''}`] },
       ];
@@ -404,6 +339,240 @@ export function initModals(ctx) {
   }
   document.getElementById('cd-close').addEventListener('click', () => cdDialog.close());
   cdDialog.addEventListener('click', e => { if (e.target === cdDialog) cdDialog.close(); });
+
+  // System & hardware modal (CPU, motherboard, memory layout, GPUs/PCI/USB, license, vars, cloud, rclone, network)
+  const sysDialog = document.getElementById('sys-dialog');
+  const sysTitle = document.getElementById('sys-title');
+  const sysMeta = document.getElementById('sys-meta');
+  const sysBody = document.getElementById('sys-body');
+
+  function openServerSystem(s) {
+    const d = s.sections || {};
+    const hw = d.hardware || {};
+    const info = d.info || {};
+    const reg = d.registration || null;
+    const vars = d.vars || null;
+    const cloud = d.cloud || null;
+    const rclone = d.rclone || null;
+    const bootDevs = d.bootInfo?.bootDevices || [];
+    const ifaces = d.netIfaces?.networkInterfaces || [];
+
+    sysTitle.textContent = `${s.name} · System & hardware`;
+    const core = hw.versions?.core || info.versions?.core || {};
+    sysMeta.textContent = [core.unraid && `Unraid ${core.unraid}`, core.kernel && `Kernel ${core.kernel}`, info.os?.fqdn].filter(Boolean).join(' · ') || 'System details';
+
+    const parts = [];
+    const overviewRows = [];
+    if (hw.cpu?.brand || hw.cpu?.manufacturer) {
+      const c = hw.cpu;
+      const spec = [
+        c.cores ? `${c.cores}c/${c.threads || c.cores}t` : '',
+        c.speed ? `${c.speed} GHz${c.speedmax ? ` (max ${c.speedmax} GHz)` : ''}` : '',
+        c.socket || '',
+      ].filter(Boolean).join(' · ');
+      overviewRows.push({ cells: ['CPU', `${[c.manufacturer, c.brand].filter(Boolean).join(' ')}${spec ? ` (${spec})` : ''}`] });
+    }
+    if (hw.baseboard?.manufacturer || hw.baseboard?.model) {
+      const b = hw.baseboard;
+      const cap = [b.memSlots ? `${b.memSlots} slots` : '', b.memMax ? `max ${bytesExact(b.memMax)}` : ''].filter(Boolean).join(', ');
+      overviewRows.push({ cells: ['Motherboard', `${[b.manufacturer, b.model].filter(Boolean).join(' ')}${cap ? ` (${cap})` : ''}`] });
+    }
+    if (typeof info.os?.uefi === 'boolean') overviewRows.push({ cells: ['Boot mode', info.os.uefi ? 'UEFI' : 'Legacy BIOS'] });
+    const pkgs = hw.versions?.packages || {};
+    const verText = [
+      core.api && `API ${core.api}`,
+      pkgs.docker && `Docker ${pkgs.docker}`,
+      pkgs.nginx && `nginx ${pkgs.nginx}`,
+      pkgs.php && `PHP ${pkgs.php}`,
+      pkgs.openssl && `OpenSSL ${pkgs.openssl}`,
+    ].filter(Boolean).join(' · ');
+    if (verText) overviewRows.push({ cells: ['Packages', verText] });
+    if (reg) {
+      const regText = [
+        reg.type,
+        reg.state,
+        reg.expiration ? `expires ${reg.expiration}` : '',
+        reg.updateExpiration ? `updates until ${reg.updateExpiration}` : '',
+      ].filter(Boolean).join(' · ');
+      overviewRows.push({ cells: ['License', regText || '–'] });
+    }
+    if (typeof s.clock_skew_sec === 'number') {
+      const abs = Math.abs(s.clock_skew_sec);
+      const skewStr = abs < 5 ? 'in sync' : `${abs >= 60 ? `${(abs / 60).toFixed(1)}m` : `${abs}s`} ${s.clock_skew_sec > 0 ? 'ahead' : 'behind'}`;
+      const ntp = [vars?.timeZone, vars?.useNtp === false ? 'NTP off' : (vars?.ntpServer1 ? `NTP: ${vars.ntpServer1}` : '')].filter(Boolean).join(' · ');
+      overviewRows.push({ warn: abs >= 120, cells: ['Clock & NTP', `${skewStr}${ntp ? ` · ${ntp}` : ''}`] });
+    } else if (vars?.timeZone) {
+      overviewRows.push({ cells: ['Timezone / NTP', [vars.timeZone, vars.useNtp === false ? 'NTP off' : vars.ntpServer1].filter(Boolean).join(' · ')] });
+    }
+    if (vars) {
+      const flags = [
+        vars.safeMode ? 'SAFE MODE' : '',
+        vars.configValid === false ? `CONFIG ERROR (${vars.configError || 'invalid'})` : '',
+        vars.useTelnet ? 'Telnet ON' : 'Telnet off',
+        vars.useSsh ? 'SSH on' : 'SSH off',
+        vars.shareMoverSchedule ? `Mover: ${vars.shareMoverSchedule}` : '',
+        vars.spindownDelay ? `Spindown: ${vars.spindownDelay}` : '',
+      ].filter(Boolean).join(' · ');
+      overviewRows.push({ bad: vars.configValid === false, warn: Boolean(vars.safeMode || vars.useTelnet), cells: ['Config & access', flags] });
+    }
+    if (cloud) {
+      const cText = cloud.error
+        ? `Error: ${cloud.error}`
+        : [cloud.cloud?.status && `cloud ${cloud.cloud.status}`, cloud.relay?.status && `relay ${cloud.relay.status}`, cloud.minigraphql?.status && `mothership ${cloud.minigraphql.status}`].filter(Boolean).join(' · ') || 'configured';
+      overviewRows.push({ warn: Boolean(cloud.error), cells: ['Unraid Connect', cText] });
+    }
+    if (overviewRows.length) parts.push(el('h3', 'cd-sub', 'Overview'), table(['Field', 'Value'], overviewRows));
+
+    const dimms = Array.isArray(hw.memory?.layout) ? hw.memory.layout.filter(m => Number(m.size) > 0) : [];
+    if (dimms.length) {
+      parts.push(el('h3', 'cd-sub', `Memory DIMMs (${dimms.length})`), table(['Bank', 'Size', 'Type', 'Speed', 'Vendor'], dimms.map(m => ({
+        cells: [m.bank || '–', bytesExact(m.size), [m.type, m.formFactor].filter(Boolean).join(' ') || '–', m.clockSpeed ? `${m.clockSpeed} MHz` : '–', m.manufacturer || '–'],
+      }))));
+    }
+
+    const gpus = Array.isArray(hw.devices?.gpu) ? hw.devices.gpu : [];
+    if (gpus.length) {
+      parts.push(el('h3', 'cd-sub', `GPUs (${gpus.length})`), table(['Vendor', 'Device', 'VFIO'], gpus.map(g => ({
+        cells: [g.vendorname || g.type || '–', g.class || g.type || '–', g.blacklisted ? 'blacklisted (VFIO)' : 'host'],
+      }))));
+    }
+
+    if (ifaces.length) {
+      parts.push(el('h3', 'cd-sub', `Network interfaces (${ifaces.length})`), table(['Name', 'State', 'Speed', 'IP / Gateway', 'MTU'], ifaces.map(n => {
+        const ip = n.ipAddress || n.ipv4Addresses?.[0]?.address || n.ipv6Addresses?.[0]?.address || '–';
+        const spd = n.speed ? (n.speed >= 1000 ? `${n.speed / 1000}G` : `${n.speed}M`) + (n.duplex ? ` ${n.duplex}` : '') : '–';
+        return {
+          cells: [n.name + (n.vlanId ? ` (VLAN ${n.vlanId})` : ''), n.operstate || n.status || '–', spd, n.gateway ? `${ip} (gw ${n.gateway})` : ip, n.mtu ? String(n.mtu) : '–'],
+        };
+      })));
+    }
+
+    const upsDevs = Array.isArray(d.upsDevices) ? d.upsDevices : [];
+    if (upsDevs.length) {
+      parts.push(el('h3', 'cd-sub', `UPS (${upsDevs.length})`), table(['UPS', 'Status', 'Battery', 'Voltage (In/Out)', 'Load'], upsDevs.map(u => {
+        const volt = [u.power?.inputVoltage != null ? `${Math.round(u.power.inputVoltage)}V` : '–', u.power?.outputVoltage != null ? `${Math.round(u.power.outputVoltage)}V` : '–'].join(' / ');
+        const bat = [u.battery?.chargeLevel != null ? `${u.battery.chargeLevel}%` : '–', u.battery?.health || ''].filter(Boolean).join(' · ');
+        const ld = u.power?.loadPercentage != null ? `${u.power.loadPercentage}%${u.power?.currentPower ? ` (${Math.round(u.power.currentPower)}W)` : ''}` : '–';
+        return { cells: [u.name || u.model || 'UPS', u.status || '–', bat, volt, ld] };
+      })));
+    }
+
+    if (bootDevs.length) {
+      parts.push(el('h3', 'cd-sub', `Boot devices (${bootDevs.length})`), table(['Name', 'Device', 'Status', 'FS / Bus', 'Temp'], bootDevs.map(b => ({
+        bad: b.status && !['DISK_OK', 'DISK_NP'].includes(b.status),
+        cells: [b.name || '–', b.device || '–', b.status || '–', [b.fsType, b.transport].filter(Boolean).join(' / ') || '–', b.temp ? `${b.temp}°C` : '–'],
+      }))));
+    }
+
+    const remotes = Array.isArray(rclone?.remotes) ? rclone.remotes : [];
+    if (remotes.length) {
+      parts.push(el('h3', 'cd-sub', `Rclone remotes (${remotes.length})`), table(['Remote', 'Type'], remotes.map(r => ({
+        cells: [r.name || '–', r.type || '–'],
+      }))));
+    }
+
+    const pci = Array.isArray(hw.devices?.pci) ? hw.devices.pci : [];
+    if (pci.length) {
+      parts.push(el('h3', 'cd-sub', `PCI devices (${pci.length})`), table(['Class / Type', 'Vendor', 'Product', 'VFIO'], pci.slice(0, 40).map(p => ({
+        cells: [p.type || '–', p.vendorname || '–', p.productname || '–', p.blacklisted && p.blacklisted !== 'false' ? String(p.blacklisted) : '–'],
+      }))));
+    }
+
+    const usb = Array.isArray(hw.devices?.usb) ? hw.devices.usb : [];
+    if (usb.length) {
+      parts.push(el('h3', 'cd-sub', `USB devices (${usb.length})`), table(['Bus:Dev', 'Name'], usb.slice(0, 40).map(u => ({
+        cells: [[u.bus, u.device].filter(Boolean).join(':') || '–', u.name || '–'],
+      }))));
+    }
+
+    sysBody.replaceChildren(...(parts.length ? parts : [el('p', 'muted', 'No additional hardware or system data reported by this server.')]));
+    sysDialog.showModal();
+  }
+  document.getElementById('sys-close').addEventListener('click', () => sysDialog.close());
+  sysDialog.addEventListener('click', e => { if (e.target === sysDialog) sysDialog.close(); });
+
+  // Archived notifications modal
+  const archiveDialog = document.getElementById('archive-dialog');
+  const archiveTitle = document.getElementById('archive-title');
+  const archiveMeta = document.getElementById('archive-meta');
+  const archiveBody = document.getElementById('archive-body');
+  const archiveRestoreAll = document.getElementById('archive-restore-all');
+  const archiveDeleteAll = document.getElementById('archive-delete-all');
+  let archiveServer = null;
+
+  async function loadArchivedNotifications() {
+    if (!archiveServer) return;
+    const s = archiveServer;
+    archiveMeta.textContent = 'Loading…';
+    archiveRestoreAll.hidden = true;
+    archiveDeleteAll.hidden = true;
+    archiveBody.replaceChildren(skeletonLines(4));
+    try {
+      const data = await request(`api.php?view=archived_notifications&server=${encodeURIComponent(s.key)}&limit=50`);
+      const list = Array.isArray(data.list) ? data.list : [];
+      const total = data.overview?.total ?? list.length;
+      archiveMeta.textContent = total ? `${total} archived (showing ${list.length})` : 'Archive is empty';
+      const canAct = !ctx.readOnly && list.length > 0;
+      archiveRestoreAll.hidden = !canAct;
+      archiveDeleteAll.hidden = !canAct;
+      if (!list.length) {
+        archiveBody.replaceChildren(el('p', 'muted', 'No archived notifications on this server.'));
+        return;
+      }
+      const ul = el('ul', 'notes', ...list.map(x => {
+        const imp = String(x.importance || 'INFO');
+        const rowCls = imp === 'ALERT' ? 'bad' : imp === 'WARNING' ? 'warn' : '';
+        const stamp = x.timestamp ? new Date(x.timestamp).toLocaleString() : '';
+        const textCol = el('span', 'note-body',
+          el('div', '',
+            imp !== 'INFO' ? el('span', 'pill note-imp', imp.toLowerCase()) : null,
+            el('strong', '', x.subject || x.title || 'Notification'),
+            x.description ? ` ${x.description}` : ''),
+          stamp ? el('div', 'muted', stamp) : null);
+        let btn = null;
+        if (!ctx.readOnly && x.id) {
+          btn = el('button', 'small', 'restore');
+          btn.type = 'button';
+          btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            await ctx.act(s, { action: 'unarchive_notification', id: x.id }, 'Restore notification');
+            loadArchivedNotifications();
+          });
+        }
+        return el('li', rowCls, textCol, btn);
+      }));
+      archiveBody.replaceChildren(ul);
+    } catch (e) {
+      archiveMeta.textContent = e.message;
+      archiveBody.replaceChildren(el('p', 'bad', `✖ ${e.message}`));
+    }
+  }
+
+  function openArchivedNotifications(s) {
+    archiveServer = s;
+    archiveTitle.textContent = `${s.name} · Archived notifications`;
+    archiveDialog.showModal();
+    loadArchivedNotifications();
+  }
+  document.getElementById('archive-close').addEventListener('click', () => archiveDialog.close());
+  archiveDialog.addEventListener('click', e => { if (e.target === archiveDialog) archiveDialog.close(); });
+  document.getElementById('archive-refresh').addEventListener('click', loadArchivedNotifications);
+  archiveRestoreAll.addEventListener('click', () => {
+    if (!archiveServer) return;
+    const s = archiveServer;
+    ask(`Restore all archived notifications on ${s.name} back to unread?`, async () => {
+      await ctx.act(s, { action: 'unarchive_all' }, 'Restore archived notifications');
+      loadArchivedNotifications();
+    }, { verb: 'Restore all' });
+  });
+  archiveDeleteAll.addEventListener('click', () => {
+    if (!archiveServer) return;
+    const s = archiveServer;
+    ask(`Permanently delete ALL archived notifications on ${s.name}? This cannot be undone.`, async () => {
+      await ctx.act(s, { action: 'delete_archived_notifications' }, 'Delete archived notifications');
+      loadArchivedNotifications();
+    }, { verb: 'Delete all', danger: true });
+  });
 
   // Audit log modal
   const auditDialog = document.getElementById('audit-dialog');
@@ -587,7 +756,7 @@ export function initModals(ctx) {
         { cells: ['Iframe token auth', h.embed?.enabled ? `enabled (${h.embed.read_only ? 'read-only' : 'full control'}) · origins: ${(h.embed.frame_ancestors || []).join(', ') || 'none (framing blocked)'}` : 'disabled'] },
       ]);
 
-      const scopeNames = ['info', 'array', 'docker', 'vms', 'shares', 'notifications', 'logs', 'ups', 'flash', 'plugins'];
+      const scopeNames = ['info', 'array', 'docker', 'vms', 'shares', 'notifications', 'logs', 'ups', 'flash'];
       const scopeTable = table(['Server', 'Protected', ...scopeNames], (h.servers || []).map(s => {
         const prot = [...(s.protected || []), ...(s.protected_vms || []).map(v => `vm:${v}`)].join(', ') || '–';
         return {
@@ -618,5 +787,5 @@ export function initModals(ctx) {
   document.getElementById('health-refresh').addEventListener('click', loadHealth);
   healthDialog.addEventListener('click', e => { if (e.target === healthDialog) healthDialog.close(); });
 
-  return { ask, openLogs, openSyslogs, openContainerDetails, updatePlugin };
+  return { ask, openLogs, openSyslogs, openContainerDetails, openServerSystem, openArchivedNotifications };
 }

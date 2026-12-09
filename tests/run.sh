@@ -30,11 +30,6 @@ cat >"$T/config.php" <<EOF
         'read_only'=>false,
         'frame_ancestors'=>['https://ha.example.com'],
     ],
-    'plugin_urls'=>['a'=>"
-        tailscale https://example.test/tailscale.plg
-        insecure http://example.test/insecure.plg
-        script https://example.test/script.sh
-    "],
     'summary'=>['token'=>'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'],
     'cortex'=>['url'=>'http://127.0.0.1:8791','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
     'servers'=>[
@@ -100,7 +95,17 @@ check "unknown network keeps the conflict" "$(ports q,br)" '[q,br]'
 check "parity history fetched" "$S" '"duration":35441'
 check "docker webUiUrl fetched" "$S" '"webUiUrl":"http:\/\/192.168.1.140:32400\/"'
 check "flash fetched" "$S" '"product":"Cruzer Fit"'
-check "plugins fetched" "$S" '"name":"unraid-api"'
+check "hardware fetched" "$S" '"brand":"Xeon E-2288G"'
+check "network interfaces fetched" "$S" '"ipAddress":"192.168.1.140"'
+check "services fetched" "$S" '"services":[{"id":"svc:1"'
+check "registration fetched" "$S" '"state":"PRO"'
+check "vars fetched" "$S" '"timeZone":"America\/Denver"'
+check "assignable disks fetched" "$S" '"WDC_SPARE"'
+check "docker networks fetched" "$S" '"driver":"macvlan"'
+check "rclone remotes fetched" "$S" '"b2-backup"'
+check "share metadata fetched" "$S" '"allocator":"highwater"'
+check "ups line voltage fetched" "$S" '"inputVoltage":121.4'
+check "disk spin and fs fetched" "$S" '"isSpinning":true,"fsType":"xfs"'
 check "webhooks count advertised" "$S" '"webhooks":1'
 [[ "$S" != *test-key* ]] && echo "ok   key not leaked" || { echo "FAIL key leaked"; fails=1; }
 [[ "$S" != *test-gemini-key* ]] && echo "ok   ai key not leaked" || { echo "FAIL ai key leaked"; fails=1; }
@@ -115,20 +120,17 @@ WH_COUNT_2=$(wc -l < "$T/webhooks.log" 2>/dev/null || echo 0)
 
 act() { c -H "X-CSRF-Token: $1" -d "{\"server\":\"a\",\"id\":\"$2\",\"action\":\"$3\"}" $U/api.php; }
 post() { c -H "X-CSRF-Token: $1" -d "$2" $U/api.php; }
-check "plugin updates listed" "$S" '"plugin_updates":[{"name":"tailscale","version":"2026.11.21","updatable":true},{"name":"unlisted.tool","version":"2026.11.01","updatable":false}]'
-[[ "$S" != *example.test/tailscale* ]] && echo "ok   plugin addresses not sent to browser" || { echo "FAIL plugin address sent"; fails=1; }
-check "only https .plg addresses accepted" "$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/plugins.php"; echo implode(",",array_keys(plugin_urls("a"))),"|",count(plugin_urls("b"));')" 'tailscale|0'
 check "csrf enforced" "$(act bad a:3 stop)" "Bad token"
-plug() { post "$TOKEN" "{\"server\":\"a\",\"action\":\"$1\",\"plugin\":\"$2\",\"id\":\"${3:-}\",\"url\":\"https://evil.test/x.plg\"}"; }
-check "unlisted plugin refused" "$(plug plugin_update unlisted.tool)" "No approved address"
-check "insecure plugin address refused" "$(plug plugin_update insecure)" "No approved address"
-check "plugin update needs csrf" "$(post bad '{"server":"a","action":"plugin_update","plugin":"tailscale"}')" "Bad token"
-check "plugin update started" "$(plug plugin_update tailscale)" '{"operation":"op-1"}'
-check "only the listed address is installed, unforced" "$(cat "$T/webhooks.log.plugins")" '{"url":"https://example.test/tailscale.plg","name":"tailscale","forced":false}'
-[[ "$(wc -l <"$T/webhooks.log.plugins")" == 1 ]] && echo "ok   one install requested" || { echo "FAIL extra installs"; fails=1; }
-check "plugin progress" "$(plug plugin_status tailscale op-1)" '"status":"SUCCEEDED"'
-check "plugin update audited" "$(c "$U/api.php?view=audit")" "plugin_update server=MOCK plugin=tailscale"
 check "stop" "$(act "$TOKEN" a:3 stop)" "plex: stop done"
+check "pause container" "$(act "$TOKEN" a:3 pause)" "plex: pause done"
+check "unpause container" "$(act "$TOKEN" a:3 unpause)" "plex: unpause done"
+check "pause protected refused" "$(act "$TOKEN" a:1 pause)" "cortex is protected"
+check "disk clear stats" "$(act "$TOKEN" d:disk2 disk_clear_stats)" "cleared statistics for disk2"
+check "disk clear stats unknown" "$(act "$TOKEN" d:nope disk_clear_stats)" "No such disk"
+check "archived notifications fetched" "$(c "$U/api.php?view=archived_notifications&server=a")" "Parity check finished"
+check "unarchive notification" "$(act "$TOKEN" arch:1 unarchive_notification)" "Notification restored to unread"
+check "unarchive all" "$(post "$TOKEN" '{"server":"a","action":"unarchive_all"}')" "Archived notifications restored"
+check "delete archived notifications" "$(post "$TOKEN" '{"server":"a","action":"delete_archived_notifications"}')" "Archived notifications deleted"
 check "restart fallback" "$(act "$TOKEN" a:3 restart)" "plex: restart done"
 check "protected refused" "$(act "$TOKEN" a:1 stop)" "cortex is protected"
 check "unknown container" "$(act "$TOKEN" a:99 stop)" "No such container"
@@ -219,7 +221,10 @@ check "cortex include_ack returns acked" "$(c "$U/api.php?view=cortex&include_ac
 check "cortex unack works" "$(post "$TOKEN" '{"action":"cortex_unack","signature_hash":"sig_a1b2c3d4e5f6","reason":"reopen"}')" "unacknowledged"
 check "cortex unack restores issue" "$(c "$U/api.php?view=cortex")" '"signature_hash":"sig_a1b2c3d4e5f6"'
 check "cortex cache written and guarded" "$(head -1 "$T/data/cortex-cache.php")" '<?php exit; ?>'
-check "cortex cached fetch works" "$(c "$U/api.php?view=cortex&cached=1")" '"cached":true'
+check "cortex cached fetch works" "$(c "$U/api.php?view=cortex&cached=1")" '"cached":true,"stale":false'
+UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; with_data_file("cortex-cache.php",[],function(array &$c){$c["time"]=time()-120;});'
+check "cortex stale cache flagged" "$(c "$U/api.php?view=cortex&cached=1")" '"cached":true,"stale":true'
+c "$U/api.php?view=cortex&force=1" >/dev/null
 check "cortex recent logs fetched" "$(c "$U/api.php?view=cortex_logs&host=MOCK&app=plex")" 'restarting transcoder worker'
 check "cortex correlate fetched" "$(c "$U/api.php?view=cortex_correlate&ref=2026-11-29T12:00:00Z&window=5")" 'NFS timeout talking to MOCK'
 check "cortex ai diagnose works" "$(post "$TOKEN" '{"action":"cortex_diagnose","hostname":"MOCK","app_name":"plex","severity":"err","template":"transcoder failed","sample_message":"transcoder failed with exit code 137"}')" "Container listening normally"
@@ -253,7 +258,6 @@ check "summary needs a token" "$(curl -s "$U/api.php?view=summary")" "Invalid to
 cp "$T/auth-state.bak" "$T/data/auth-state.php"
 sed -i "s|'read_only'=>false|'read_only'=>true|" "$T/config.php"
 sleep 3
-check "embed read_only blocks plugin updates" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","action":"plugin_update","plugin":"tailscale"}' $U/api.php)" "Read-only embed token"
 check "embed read_only blocks post" "$(curl -s -H "X-Auth-Token: $EMB_TOK" -d '{"server":"a","id":"a:3","action":"stop"}' $U/api.php)" "Read-only embed token"
 check "embed read_only allows get" "$(curl -s -H "X-Auth-Token: $EMB_TOK" "$U/api.php?cached=1")" '"read_only":true'
 sed -i "s|'read_only'=>true|'read_only'=>false|" "$T/config.php"
@@ -279,6 +283,15 @@ check "reboot alert" "$(alerts '["key"=>"a","history"=>["availability"=>["reboot
 check "rising errors alert" "$(alerts '["key"=>"a","history"=>["disks"=>["disk1"=>["newErrors"=>2]]]]')" "disk_errors_rising"
 check "unusual heat alert" "$(alerts '["key"=>"a","history"=>["disks"=>["disk1"=>["rise"=>9]]]]')" "disk_temp_unusual"
 quiet "small rise is fine" "$(alerts '["key"=>"a","history"=>["disks"=>["disk1"=>["rise"=>4]]]]')" "disk_temp_unusual"
+check "ups replace battery alert" "$(alerts '["key"=>"a","sections"=>["upsDevices"=>[["id"=>"u1","name"=>"APC","status"=>"ONLINE","battery"=>["chargeLevel"=>100,"health"=>"Replace"]]]]]')" "ups_health;"
+check "clock skew alert" "$(alerts '["key"=>"a","clock_skew_sec"=>300]')" "clock_skew;"
+check "offline service alert" "$(alerts '["key"=>"a","sections"=>["services"=>[["name"=>"unraid-api","online"=>false]]]]')" "service;"
+check "expired license alert" "$(alerts '["key"=>"a","sections"=>["registration"=>["state"=>"EXPIRED"]]]')" "license;"
+check "expiring license update alert" "$(alerts '["key"=>"a","sections"=>["registration"=>["state"=>"UNLEASHED","updateExpiration"=>gmdate("c",time()+10*86400)]]]')" "license;"
+check "safe mode alert" "$(alerts '["key"=>"a","sections"=>["vars"=>["safeMode"=>true,"configValid"=>true,"useTelnet"=>false]]]')" "safe_mode;"
+check "config error alert" "$(alerts '["key"=>"a","sections"=>["vars"=>["safeMode"=>false,"configValid"=>false,"configError"=>"corrupt"]]]')" "config_error;"
+check "telnet enabled alert" "$(alerts '["key"=>"a","sections"=>["vars"=>["safeMode"=>false,"configValid"=>true,"useTelnet"=>true]]]')" "telnet_enabled;"
+check "cloud error alert" "$(alerts '["key"=>"a","sections"=>["cloud"=>["error"=>"relay down"]]]')" "cloud;"
 
 # Recorders driven with a controlled clock and their own data folder.
 sed "s|$T/data|$T/hist|" "$T/config.php" >"$T/hist.php"
@@ -397,7 +410,10 @@ check "unusable Glances replies ignored" "$(UNRAID_DASH_CONFIG="$T/config.php" p
 GH=$(UNRAID_DASH_CONFIG="$T/hist.php" php -r 'require "app/lib.php"; require "app/unraid.php"; $now=(int)(microtime(true)*1000); $h=intdiv($now-5*86400000,3600000)*3600000; foreach([[0,10,40],[300000,30,50]] as [$o,$u,$t]) record_hourly_metrics(["b"=>$h+$o,"t"=>$h+$o,"n"=>1,"v"=>["g"=>["gpu0_util"=>$u,"gpu0_temp"=>$t]]],$now); foreach(record_and_fetch_metrics(config()["servers"],604800,0,false)["samples"] as $x) if(isset($x["v"]["g"])) echo json_encode($x["v"]["g"]);')
 check "gpu usage averaged and temperature kept at its peak" "$GH" '{"gpu0_util":20,"gpu0_temp":50}'
 check "link use is the busiest uplink" "$M2" '"link_util":4.25'
-check "interface health listed" "$M2" '{"name":"br0.3","state":"up","util":0.5,"drops":1234,"errors":3}'
+check "interface health listed" "$M2" '"name":"br0.3","state":"up","util":0.5,"drops":1234,"errors":3,"speed":1000,"ip":"192.168.3.140"'
+check "metrics ups power" "$M2" '"ups_power":240'
+check "metrics swap usage" "$M2" '"swap":12.5'
+check "extra sensors attached on status" "$(c "$U/api.php?force=1")" '"name":"PCH"'
 sed "s#$T/data#$T/netdata#" "$T/config.php" >"$T/net.php"
 NET=$(UNRAID_DASH_CONFIG="$T/net.php" php -r 'require "app/lib.php"; require "app/unraid.php"; with_data_file("metrics-history.php",[],function(array &$h){$h["prev_net"]["a"]=["rx"=>0,"tx"=>0,"drops"=>1868,"errors"=>100,"at"=>(time()-60)*1000];}); $v=record_and_fetch_metrics(config()["servers"],300)["samples"][0]["v"]["a"]; echo (abs($v["net_drops"]-600)<30?"rate":$v["net_drops"]), "|", json_encode($v["net_errors"]);')
 check "dropped packets per minute, reset counter blank" "$NET" 'rate|null'
