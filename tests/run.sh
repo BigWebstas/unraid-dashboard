@@ -177,6 +177,9 @@ check "ai diagnose syslog" "$(post "$TOKEN" '{"server":"a","path":"/var/log/sysl
 check "ai fleet brief" "$(post "$TOKEN" '{"action":"ai_fleet_brief"}')" "MOCK needs disk2 check"
 check "latest brief persisted" "$(c "$U/api.php?view=brief")" "MOCK needs disk2 check"
 check "latest brief guarded" "$(head -1 "$T/data/latest-brief.php")" '<?php exit; ?>'
+BRIEF=$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/ai.php"; $srv = ["server"=>"A","reachable"=>false,"cpu_pct"=>null,"array_free_gb"=>0.0,"array_tot_gb"=>100.0,"smart_failed"=>[],"shares"=>[["name"=>"roomy","free_gb"=>50.0,"used_gb"=>50.0],["name"=>"tight","free_gb"=>5.0,"used_gb"=>95.0],["name"=>"full","free_gb"=>0.0,"used_gb"=>100.0],["name"=>"blank","free_gb"=>0.0,"used_gb"=>0.0]],"unread_notes"=>["info"=>0,"alert"=>2]];
+echo json_encode(ai_brief_snapshot(["time"=>"t","servers"=>[$srv,["server"=>"B","array_free_gb"=>0.0,"array_tot_gb"=>0.0,"shares"=>[],"unread_notes"=>null]],"alerts"=>[]]));')
+check "brief drops empty fields and roomy shares" "$BRIEF" '{"time":"t","servers":[{"server":"A","reachable":false,"array_free_gb":0,"array_tot_gb":100,"unread_notes":{"alert":2},"shares_low_on_space":[{"name":"tight","free_gb":5,"used_gb":95},{"name":"full","free_gb":0,"used_gb":100}]},{"server":"B"}]}'
 check "ai ask fleet" "$(post "$TOKEN" '{"action":"ai_ask","question":"Which server has the most free space?"}')" "8.5 TB free"
 check "ai ask short rejected" "$(post "$TOKEN" '{"action":"ai_ask","question":"?"}')" "Question must be between"
 check "test webhooks action" "$(post "$TOKEN" '{"action":"test_webhooks"}')" "Delivered to 1 webhook"
