@@ -167,7 +167,7 @@ function boot(): void
     session_save_path($sessions);
     ini_set('session.gc_probability', '1');
     ini_set('session.gc_divisor', '100');
-    ini_set('session.gc_maxlifetime', (string) (($c['max_hours'] ?? 8) * 3600));
+    ini_set('session.gc_maxlifetime', (string) (($c['max_hours'] ?? 168) * 3600));
     if (!session_start()) {
         fail(500, 'Could not start a session');
     }
@@ -182,8 +182,8 @@ function logged_in(): bool
     $now = time();
     $auth = is_string($_SESSION['auth'] ?? null) ? $_SESSION['auth'] : 'local';
     // A changed password, TOTP secret, or LDAP config ends existing sessions.
-    $expired = $now - $_SESSION['seen'] > ($c['idle_minutes'] ?? 30) * 60
-        || $now - $_SESSION['since'] > ($c['max_hours'] ?? 8) * 3600
+    $expired = $now - $_SESSION['seen'] > ($c['idle_minutes'] ?? 1440) * 60
+        || $now - $_SESSION['since'] > ($c['max_hours'] ?? 168) * 3600
         || !hash_equals((string) ($_SESSION['stamp'] ?? ''), credential_stamp($auth));
     if ($expired) {
         $_SESSION = [];

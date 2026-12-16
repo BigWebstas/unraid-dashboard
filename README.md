@@ -178,7 +178,7 @@ rest:
 
 - Password plus time-based code; each code works once.
 - 5 failures per address (30 overall) locks sign-in for 15 minutes.
-- Sessions end after 30 minutes without activity, or 8 hours.
+- Sessions end after 24 hours without activity, or 7 days (`idle_minutes` and `max_hours`).
 - Actions need a CSRF token, are validated against fresh server lookups and `protected` /
   `protected_vms` lists, and are logged to `app/data/audit.log.php`.
 - Both `web.config` files turn IIS output caching off. With it on, IIS served signed-in

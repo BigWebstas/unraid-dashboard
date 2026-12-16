@@ -29,8 +29,9 @@ return [
     // Only false for local testing over plain http.
     'require_https' => true,
 
-    'idle_minutes'  => 30,
-    'max_hours'     => 8,
+    // Sign out after this long without activity, and always after max_hours.
+    'idle_minutes'  => 1440,
+    'max_hours'     => 168,
 
     // Server-side graph history stored in app/data/metrics-history.php (minutes).
     'history' => [
