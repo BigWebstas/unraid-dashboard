@@ -71,6 +71,8 @@ return [
         'model'       => '',   // optional override
         'auto_triage' => true, // automatically triage new unread notifications on load and poll
         'auto_suggest' => true, // automatically suggest fixes for new warning and critical alerts
+        'suggest_after' => 10, // minutes a container, CPU, memory, temperature or offline alert must last first
+        'thinking'    => false, // true lets Gemini 2.5 Flash think first (more output tokens billed)
         'include_logs' => false, // true sends recent log lines of failing containers with those requests
                                  // (obvious secrets are redacted, but redaction can miss some)
     ],

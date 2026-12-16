@@ -445,6 +445,10 @@ function ai_config(): array
         'enabled'     => $enabled,
         'auto_triage' => $enabled && (bool) ($user['auto_triage'] ?? true),
         'auto_suggest' => $enabled && (bool) ($user['auto_suggest'] ?? true),
+        // Minutes a passing kind of alert (a container restart, a CPU spike) must last before AI is asked.
+        'suggest_after' => max(0, (int) ($user['suggest_after'] ?? 10)),
+        // Gemini 2.5 Flash thinking is off unless asked for: it is billed as output and these answers are short.
+        'thinking'    => ($user['thinking'] ?? false) === true,
         // Off unless asked for: logs can hold secrets that redaction misses.
         'include_logs' => $enabled && ($user['include_logs'] ?? false) === true,
     ];

@@ -4,6 +4,32 @@ declare(strict_types=1);
 const AI_PRIORITIES = ['critical', 'action_needed', 'monitor', 'noise'];
 const AI_CATEGORIES = ['storage', 'thermal', 'network', 'docker', 'vm', 'system', 'security', 'backup', 'other'];
 const AI_ACTIONS    = ['investigate', 'monitor', 'dismiss'];
+const AI_MAX_OUTPUT  = 4096;      // every answer is a short JSON object
+const AI_PAUSE_ERROR = 600;       // scheduled calls wait this long after a provider error
+const AI_PAUSE_QUOTA = 3600;      // and this long after a quota or spending-cap error
+
+/**
+ * The parts of a notification the AI judges, without its id or time, so a notice that repeats every
+ * night is only paid for once. Routine notices also lose durations and clock times, which differ
+ * on each run. The prompt uses this same text, so a reused answer never quotes an old time.
+ */
+function ai_note_text(array $n): array
+{
+    $importance = (string) ($n['importance'] ?? 'INFO');
+    $text = [];
+    foreach (['title', 'subject', 'description'] as $f) {
+        $v = trim((string) ($n[$f] ?? ''));
+        if ($importance === 'INFO') {
+            $v = preg_replace([
+                '/\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/',
+                '/\b\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/i',
+                '/\[time\](?:[,\s]+\[time\])+/',
+            ], '[time]', $v) ?? $v;
+        }
+        $text[$f] = $v;
+    }
+    return ['importance' => $importance] + $text;
+}
 
 function ai_cache_key(string $serverKey, array $n, array $ai): string
 {
@@ -11,11 +37,7 @@ function ai_cache_key(string $serverKey, array $n, array $ai): string
         $ai['provider'],
         $ai['model'],
         $serverKey,
-        (string) ($n['id'] ?? ''),
-        (string) ($n['importance'] ?? ''),
-        (string) ($n['title'] ?? ''),
-        (string) ($n['subject'] ?? ''),
-        (string) ($n['description'] ?? ''),
+        ...array_values(ai_note_text($n)),
     ]));
 }
 
@@ -87,7 +109,7 @@ function ai_decode_json_text(string $text): ?array
     return null;
 }
 
-/** @return array{data: ?array, error: ?string} */
+/** @return array{data: ?array, error: ?string, status?: int} */
 function ai_call_gemini(array $ai, string $system, string $userPrompt): array
 {
     $base = $ai['base_url'] !== '' ? $ai['base_url'] : 'https://generativelanguage.googleapis.com/v1beta';
@@ -98,8 +120,13 @@ function ai_call_gemini(array $ai, string $system, string $userPrompt): array
         'generationConfig'   => [
             'responseMimeType' => 'application/json',
             'temperature'      => 0.1,
+            'maxOutputTokens'  => AI_MAX_OUTPUT,
         ],
     ];
+    // 2.5 Flash thinks by default, and thinking is billed as output; these JSON tasks do not need it.
+    if (!$ai['thinking'] && preg_match('/^gemini-2\.5-flash/', $ai['model'])) {
+        $payload['generationConfig']['thinkingConfig'] = ['thinkingBudget' => 0];
+    }
     $h = curl_init($url);
     curl_setopt_array($h, [
         CURLOPT_POST           => true,
@@ -119,13 +146,15 @@ function ai_call_gemini(array $ai, string $system, string $userPrompt): array
     if ($raw === false || $status === 0) {
         $err = trim(curl_error($h));
         $code = curl_errno($h);
-        return ['data' => null, 'error' => 'Gemini API unreachable' . ($err !== '' ? " (cURL $code: " . substr($err, 0, 140) . ')' : '')];
+        return ['data' => null, 'status' => 0, 'error' => 'Gemini API unreachable' . ($err !== '' ? " (cURL $code: " . substr($err, 0, 140) . ')' : '')];
     }
     $json = json_decode($raw, true);
     if ($status >= 400) {
         $msg = is_array($json) ? ($json['error']['message'] ?? "HTTP $status") : "HTTP $status";
-        return ['data' => null, 'error' => 'Gemini error: ' . substr((string) $msg, 0, 200)];
+        return ['data' => null, 'status' => $status, 'error' => 'Gemini error: ' . substr((string) $msg, 0, 200)];
     }
+    $u = $json['usageMetadata'] ?? [];
+    ai_usage((int) ($u['promptTokenCount'] ?? 0), (int) ($u['candidatesTokenCount'] ?? 0) + (int) ($u['thoughtsTokenCount'] ?? 0));
     $text = $json['candidates'][0]['content']['parts'][0]['text'] ?? null;
     if (!is_string($text) || $text === '') {
         return ['data' => null, 'error' => 'Gemini returned an empty response'];
@@ -137,14 +166,14 @@ function ai_call_gemini(array $ai, string $system, string $userPrompt): array
     return ['data' => $parsed, 'error' => null];
 }
 
-/** @return array{data: ?array, error: ?string} */
+/** @return array{data: ?array, error: ?string, status?: int} */
 function ai_call_claude(array $ai, string $system, string $userPrompt): array
 {
     $base = $ai['base_url'] !== '' ? $ai['base_url'] : 'https://api.anthropic.com';
     $url = $base . '/v1/messages';
     $payload = [
         'model'       => $ai['model'],
-        'max_tokens'  => 4096,
+        'max_tokens'  => AI_MAX_OUTPUT,
         'temperature' => 0.1,
         'system'      => $system,
         'messages'    => [['role' => 'user', 'content' => $userPrompt]],
@@ -169,13 +198,14 @@ function ai_call_claude(array $ai, string $system, string $userPrompt): array
     if ($raw === false || $status === 0) {
         $err = trim(curl_error($h));
         $code = curl_errno($h);
-        return ['data' => null, 'error' => 'Claude API unreachable' . ($err !== '' ? " (cURL $code: " . substr($err, 0, 140) . ')' : '')];
+        return ['data' => null, 'status' => 0, 'error' => 'Claude API unreachable' . ($err !== '' ? " (cURL $code: " . substr($err, 0, 140) . ')' : '')];
     }
     $json = json_decode($raw, true);
     if ($status >= 400) {
         $msg = is_array($json) ? ($json['error']['message'] ?? "HTTP $status") : "HTTP $status";
-        return ['data' => null, 'error' => 'Claude error: ' . substr((string) $msg, 0, 200)];
+        return ['data' => null, 'status' => $status, 'error' => 'Claude error: ' . substr((string) $msg, 0, 200)];
     }
+    ai_usage((int) ($json['usage']['input_tokens'] ?? 0), (int) ($json['usage']['output_tokens'] ?? 0));
     $text = '';
     foreach ($json['content'] ?? [] as $block) {
         if (($block['type'] ?? '') === 'text' && is_string($block['text'] ?? null)) {
@@ -190,6 +220,59 @@ function ai_call_claude(array $ai, string $system, string $userPrompt): array
         return ['data' => null, 'error' => 'Claude returned invalid JSON'];
     }
     return ['data' => $parsed, 'error' => null];
+}
+
+/**
+ * Ask the configured provider. A failure pauses the scheduled calls (see ai_paused) so a dead key
+ * or an exhausted quota is not retried every minute; any success lifts the pause.
+ * @return array{data: ?array, error: ?string}
+ */
+function ai_call(array $ai, string $system, string $userPrompt): array
+{
+    $resp = $ai['provider'] === 'gemini'
+        ? ai_call_gemini($ai, $system, $userPrompt)
+        : ai_call_claude($ai, $system, $userPrompt);
+    $status = (int) ($resp['status'] ?? 0);
+    if ($resp['error'] !== null) {
+        // Quota, spending cap or rate limit: an hour. Outages and bad keys: ten minutes.
+        $quota = $status === 429 || preg_match('/quota|spending cap|rate.?limit|billing|credit/i', $resp['error']);
+        $until = time() + ($quota ? AI_PAUSE_QUOTA : AI_PAUSE_ERROR);
+        with_data_file('ai-pause.php', [], function (array &$c) use ($until, $resp): void {
+            $c = ['until' => $until, 'error' => substr($resp['error'], 0, 200)];
+        });
+    } elseif (ai_paused() !== null) {
+        with_data_file('ai-pause.php', [], function (array &$c): void {
+            $c = [];
+        });
+    }
+    return $resp;
+}
+
+/** The pause on scheduled AI calls after a provider error, or null when there is none. */
+function ai_paused(): ?array
+{
+    $p = read_data_file('ai-pause.php', []);
+    return (int) ($p['until'] ?? 0) > time() ? $p : null;
+}
+
+/** Add to this request's token count; with no arguments, return it for the audit line and reset it. */
+function ai_usage(int $in = -1, int $out = 0): string
+{
+    static $tin = 0, $tout = 0;
+    if ($in >= 0) {
+        $tin += $in;
+        $tout += $out;
+        return '';
+    }
+    $note = $tin || $tout ? " tokens_in=$tin tokens_out=$tout" : '';
+    $tin = $tout = 0;
+    return $note;
+}
+
+/** Prompt JSON without escaped slashes or Unicode, which only cost tokens. */
+function ai_json(mixed $v): string
+{
+    return (string) json_encode($v, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 }
 
 function ai_sanitize_item(array $raw): array
@@ -264,8 +347,9 @@ function triage_notifications(array $servers, ?string $serverKey = null, bool $f
         $cache = read_data_file('ai-triage.php', ['entries' => []]);
         $cachedEntries = is_array($cache['entries'] ?? null) ? $cache['entries'] : [];
 
+        $now = time();
         $allItems = [];
-        $pending = [];
+        $pending = [];      // by cache key: identical notices are sent once
         foreach ($targets as $k => $s) {
             foreach ($byServer[$k] ?? [] as $n) {
                 $ck = ai_cache_key($k, $n, $ai);
@@ -279,13 +363,15 @@ function triage_notifications(array $servers, ?string $serverKey = null, bool $f
                     'importance'  => (string) ($n['importance'] ?? 'INFO'),
                     'title'       => (string) ($n['title'] ?? ''),
                     'subject'     => (string) ($n['subject'] ?? ''),
-                    'description' => substr((string) ($n['description'] ?? ''), 0, 400),
-                    'timestamp'   => $n['timestamp'] ?? null,
+
                     'triage'      => (!$force && isset($cachedEntries[$ck]['triage'])) ? $cachedEntries[$ck]['triage'] : null,
                 ];
                 $allItems[$ref] = $record;
-                if ($record['triage'] === null) {
-                    $pending[] = $record;
+                // One the model skipped waits before it is sent again.
+                $skipped = isset($cachedEntries[$ck]) && !isset($cachedEntries[$ck]['triage'])
+                    && $now - (int) ($cachedEntries[$ck]['at'] ?? 0) < AI_FIX_RETRY;
+                if ($record['triage'] === null && ($force || !$skipped)) {
+                    $pending[$ck] = ['server' => $s['name']] + ai_note_text($n);
                 }
             }
         }
@@ -305,40 +391,44 @@ function triage_notifications(array $servers, ?string $serverKey = null, bool $f
 
         $overviews = [];
         $newEntries = [];
-        $now = time();
+        $error = null;
         $system = ai_system_prompt();
 
-        foreach (array_chunk($pending, 35) as $chunk) {
-            $promptItems = array_map(fn($x) => [
-                'ref'         => $x['ref'],
-                'server'      => $x['server_name'],
-                'importance'  => $x['importance'],
-                'title'       => $x['title'],
-                'subject'     => $x['subject'],
-                'description' => $x['description'],
-                'timestamp'   => $x['timestamp'],
-            ], $chunk);
-            $userPrompt = 'Triage these ' . count($promptItems) . " Unraid notifications:\n" . json_encode($promptItems);
-            $resp = $ai['provider'] === 'gemini'
-                ? ai_call_gemini($ai, $system, $userPrompt)
-                : ai_call_claude($ai, $system, $userPrompt);
+        foreach (array_chunk($pending, 35, true) as $chunk) {
+            // Short refs: Unraid's ids are about 100 characters and the model repeats each one.
+            $refs = [];
+            $promptItems = [];
+            foreach ($chunk as $ck => $x) {
+                $ref = (string) (count($refs) + 1);
+                $refs[$ref] = $ck;
+                $x['description'] = substr($x['description'], 0, 400);
+                $promptItems[] = ['ref' => $ref] + array_filter($x, fn($v) => $v !== '');
+            }
+            $userPrompt = 'Triage these ' . count($promptItems) . " Unraid notifications:\n" . ai_json($promptItems);
+            $resp = ai_call($ai, $system, $userPrompt);
             if ($resp['error']) {
-                audit("action=ai_triage provider={$ai['provider']} model={$ai['model']} result=" . $resp['error']);
-                return [502, $resp['error']];
+                audit("action=ai_triage provider={$ai['provider']} model={$ai['model']} result=" . $resp['error'] . ai_usage());
+                $error = $resp['error'];
+                break;      // answers from earlier batches are still saved below
             }
             $data = $resp['data'];
             if (!empty($data['overview']) && is_string($data['overview'])) {
                 $overviews[] = substr(trim($data['overview']), 0, 220);
             }
             foreach ($data['items'] ?? [] as $item) {
-                if (!is_array($item) || empty($item['ref']) || !isset($allItems[$item['ref']])) {
-                    continue;
+                $ref = is_array($item) && is_scalar($item['ref'] ?? null) ? (string) $item['ref'] : '';
+                if (isset($refs[$ref])) {
+                    $newEntries[$refs[$ref]] = ['at' => $now, 'triage' => ai_sanitize_item($item)];
                 }
-                $clean = ai_sanitize_item($item);
-                $allItems[$item['ref']]['triage'] = $clean;
-                $newEntries[$allItems[$item['ref']]['cache_key']] = ['at' => $now, 'triage' => $clean];
+            }
+            foreach ($refs as $ck) {
+                $newEntries[$ck] ??= ['at' => $now];
             }
         }
+        foreach ($allItems as &$x) {
+            $x['triage'] = $newEntries[$x['cache_key']]['triage'] ?? $x['triage'];
+        }
+        unset($x);
 
         if ($newEntries) {
             with_data_file('ai-triage.php', ['entries' => []], function (array &$c) use ($newEntries, $now): void {
@@ -346,7 +436,10 @@ function triage_notifications(array $servers, ?string $serverKey = null, bool $f
                 $cutoff = $now - 14 * 86400;
                 $entries = array_filter($entries, fn($e) => (int) ($e['at'] ?? 0) >= $cutoff);
                 foreach ($newEntries as $k => $v) {
-                    $entries[$k] = $v;
+                    // A skipped item never replaces an earlier answer.
+                    if (isset($v['triage']) || !isset($entries[$k]['triage'])) {
+                        $entries[$k] = $v;
+                    }
                 }
                 if (count($entries) > 500) {
                     uasort($entries, fn($a, $b) => ((int) ($a['at'] ?? 0)) <=> ((int) ($b['at'] ?? 0)));
@@ -354,6 +447,9 @@ function triage_notifications(array $servers, ?string $serverKey = null, bool $f
                 }
                 $c['entries'] = $entries;
             });
+        }
+        if ($error !== null) {
+            return [502, $error];
         }
     } finally {
         if ($lock) {
@@ -392,7 +488,7 @@ function triage_notifications(array $servers, ?string $serverKey = null, bool $f
     $analyzed = count($pending);
     $cached = $total - $analyzed;
     if ($analyzed > 0 || $force) {
-        audit("action=ai_triage provider={$ai['provider']} model={$ai['model']} total=$total analyzed=$analyzed cached=$cached result=ok");
+        audit("action=ai_triage provider={$ai['provider']} model={$ai['model']} total=$total analyzed=$analyzed cached=$cached result=ok" . ai_usage());
     }
 
     $parts = [];
@@ -438,9 +534,7 @@ function diagnose_logs_with_ai(string $serverName, string $targetName, string $l
         '{"severity":"ok|warn|crit","summary":"1-2 sentence plain-English explanation of what is happening","root_cause":"most likely cause (or None detected)","steps":["concrete next step 1","concrete next step 2"]}',
     ]);
     $userPrompt = "Server: $serverName\nTarget: $targetName\nRecent logs:\n$excerpt";
-    $resp = $ai['provider'] === 'gemini'
-        ? ai_call_gemini($ai, $system, $userPrompt)
-        : ai_call_claude($ai, $system, $userPrompt);
+    $resp = ai_call($ai, $system, $userPrompt);
     if ($resp['error']) {
         audit("action=ai_diagnose_logs target=$targetName provider={$ai['provider']} result=" . $resp['error']);
         return [502, $resp['error']];
@@ -459,7 +553,7 @@ function diagnose_logs_with_ai(string $serverName, string $targetName, string $l
             break;
         }
     }
-    audit("action=ai_diagnose_logs server=$serverName target=$targetName provider={$ai['provider']} severity=$sev result=ok");
+    audit("action=ai_diagnose_logs server=$serverName target=$targetName provider={$ai['provider']} severity=$sev result=ok" . ai_usage());
     return [200, [
         'provider'   => $ai['provider'],
         'model'      => $ai['model'],
@@ -541,10 +635,8 @@ function ai_fleet_brief(array $serversStatus, array $alerts): array
         'Respond ONLY with a single JSON object of the shape:',
         '{"overall":"healthy|attention|critical","headline":"1-sentence executive summary","highlights":["bullet 1","bullet 2"],"actions":[{"server":"ZUSE","priority":"critical|warn|info","item":"short title","recommendation":"concrete next step"}]}',
     ]);
-    $userPrompt = "Live Unraid fleet snapshot:\n" . json_encode($snap);
-    $resp = $ai['provider'] === 'gemini'
-        ? ai_call_gemini($ai, $system, $userPrompt)
-        : ai_call_claude($ai, $system, $userPrompt);
+    $userPrompt = "Live Unraid fleet snapshot:\n" . ai_json($snap);
+    $resp = ai_call($ai, $system, $userPrompt);
     if ($resp['error']) {
         audit("action=ai_fleet_brief provider={$ai['provider']} result=" . $resp['error']);
         return [502, $resp['error']];
@@ -594,7 +686,7 @@ function ai_fleet_brief(array $serversStatus, array $alerts): array
     with_data_file('latest-brief.php', [], function (array &$c) use ($brief): void {
         $c = $brief;
     });
-    audit("action=ai_fleet_brief provider={$ai['provider']} overall=$overall result=ok");
+    audit("action=ai_fleet_brief provider={$ai['provider']} overall=$overall result=ok" . ai_usage());
     return [200, $brief];
 }
 
@@ -624,10 +716,8 @@ function ai_ask_fleet(array $serversStatus, array $alerts, string $question): ar
         'Respond ONLY with a single JSON object of the shape:',
         '{"answer":"clear, concise plain-text answer referencing exact numbers and server names","bullets":["optional supporting fact 1","optional supporting fact 2"]}',
     ]);
-    $userPrompt = "Question: $q\n\nLive fleet snapshot:\n" . json_encode($snap);
-    $resp = $ai['provider'] === 'gemini'
-        ? ai_call_gemini($ai, $system, $userPrompt)
-        : ai_call_claude($ai, $system, $userPrompt);
+    $userPrompt = "Question: $q\n\nLive fleet snapshot:\n" . ai_json($snap);
+    $resp = ai_call($ai, $system, $userPrompt);
     if ($resp['error']) {
         audit("action=ai_ask provider={$ai['provider']} result=" . $resp['error']);
         return [502, $resp['error']];
@@ -642,7 +732,7 @@ function ai_ask_fleet(array $serversStatus, array $alerts, string $question): ar
             break;
         }
     }
-    audit("action=ai_ask provider={$ai['provider']} result=ok");
+    audit("action=ai_ask provider={$ai['provider']} result=ok" . ai_usage());
     return [200, [
         'provider' => $ai['provider'],
         'model'    => $ai['model'],
@@ -656,6 +746,7 @@ const AI_FIX_TTL = 7 * 86400;
 const AI_FIX_RETRY = 900;       // after a failed call, or an alert the model skipped
 const AI_FIX_BATCH = 10;
 const AI_FIX_MAX_PER_RUN = 30;
+const AI_FIX_SETTLE = ['offline', 'cpu', 'cpu_temp', 'memory', 'disk_temp', 'docker', 'service'];   // often clear by themselves
 const AI_FIX_VERSION = 2;       // bump when the instructions change, so saved answers are replaced
 const AI_LOG_LINES = 40;
 const AI_LOG_CHARS = 3000;      // per container
@@ -665,12 +756,17 @@ const AI_LOG_CONTAINERS = 10;   // per run
 function ai_fix_key(array $alert, array $server, array $ai): string
 {
     $notes = '';
+    $title = $alert['title'];
     if (str_starts_with($alert['kind'], 'unraid_')) {
-        $notes = implode(',', array_column(ai_urgent_notes($server), 'id'));
+        // What the notifications say, not how many there are: a repeat needs no new answer.
+        $texts = array_map('serialize', ai_note_context($server));
+        sort($texts);
+        $notes = implode(',', $texts);
+        $title = '';
     }
     // Turning logs on or off, or new instructions, earns a fresh answer.
     $logs = $alert['kind'] === 'docker' && $ai['include_logs'] ? 'logs' : '';
-    return hash('sha256', implode('|', [AI_FIX_VERSION, $ai['provider'], $ai['model'], $alert['id'], $alert['severity'], $alert['title'], $notes, $logs]));
+    return hash('sha256', implode('|', [AI_FIX_VERSION, $ai['provider'], $ai['model'], $alert['id'], $alert['severity'], $title, $notes, $logs]));
 }
 
 /**
@@ -746,6 +842,16 @@ function ai_urgent_notes(array $server): array
     return array_values(array_filter($server['sections']['notifications']['list'] ?? [], fn($n) => ($n['importance'] ?? '') !== 'INFO'));
 }
 
+/** The text of a server's urgent notifications, each different one once. */
+function ai_note_context(array $server): array
+{
+    return array_slice(array_values(array_unique(array_map(fn($n) => [
+        'title'       => (string) ($n['title'] ?? ''),
+        'subject'     => (string) ($n['subject'] ?? ''),
+        'description' => substr((string) ($n['description'] ?? ''), 0, 300),
+    ], ai_urgent_notes($server)), SORT_REGULAR)), 0, 8);
+}
+
 /** The facts about one alert worth sending: no logs, keys, URLs or serial numbers. */
 function ai_fix_context(array $alert, array $server): array
 {
@@ -758,12 +864,10 @@ function ai_fix_context(array $alert, array $server): array
             fn($c) => array_intersect_key($c, array_flip(['image', 'state', 'status', 'autoStart', 'isUpdateAvailable'])) + ['name' => container_name($c), 'protected' => !empty($c['protected']), 'dead' => is_dead_container($c)],
             array_filter($d['docker']['containers'] ?? [], fn($c) => container_name($c) === $item)))],
         $kind === 'port_conflict' => ['conflicts' => $d['docker']['portConflicts'] ?? []],
-        str_starts_with($kind, 'unraid_') => ['notifications' => array_map(fn($n) => [
-            'title' => (string) ($n['title'] ?? ''), 'subject' => (string) ($n['subject'] ?? ''),
-            'description' => substr((string) ($n['description'] ?? ''), 0, 300),
-        ], array_slice(ai_urgent_notes($server), 0, 8))],
+        str_starts_with($kind, 'unraid_') => ['notifications' => ai_note_context($server)],
         str_starts_with($kind, 'disk_') => [
-            'disk'  => $named(array_merge($d['array']['parities'] ?? [], $d['array']['disks'] ?? [], $d['array']['caches'] ?? [])),
+            // Unraid's disk id contains the serial number.
+            'disk'  => array_map(fn($x) => array_diff_key($x, ['id' => 1]), $named(array_merge($d['array']['parities'] ?? [], $d['array']['disks'] ?? [], $d['array']['caches'] ?? []))),
             'trend' => ((array) ($server['history']['disks'] ?? []))[$item] ?? null,
         ],
         str_starts_with($kind, 'array_') || str_starts_with($kind, 'parity') => [
@@ -857,7 +961,8 @@ function ai_store_fixes(array $batch, array $fixes, int $now): void
 
 /**
  * Ask the AI for fixes to warning and critical alerts that have none yet. Snoozed alerts and
- * servers in maintenance are skipped. $onlyId limits the run to one alert and always asks again.
+ * servers in maintenance are skipped, and kinds that often clear by themselves must last
+ * ai.suggest_after minutes first. $onlyId limits the run to one alert and always asks at once.
  * @return array{0: int, 1: array|string}
  */
 function suggest_alert_fixes(array $serversStatus, array $alerts, ?string $onlyId = null): array
@@ -873,7 +978,10 @@ function suggest_alert_fixes(array $serversStatus, array $alerts, ?string $onlyI
     }
     try {
         $servers = array_column($serversStatus, null, 'key');
-        $entries = read_data_file('ai-fixes.php', ['entries' => []])['entries'] ?? [];
+        $saved = read_data_file('ai-fixes.php', ['entries' => []]);
+        $entries = $saved['entries'] ?? [];
+        $seen = $saved['seen'] ?? [];
+        $active = [];       // when each alert still waiting to settle was first seen
         $now = time();
         $pending = [];
         foreach ($alerts as $a) {
@@ -889,7 +997,18 @@ function suggest_alert_fixes(array $serversStatus, array $alerts, ?string $onlyI
             if ($onlyId === null && $e && $age < (isset($e['fix']) ? AI_FIX_TTL : AI_FIX_RETRY)) {
                 continue;
             }
+            if ($onlyId === null && in_array($a['kind'], AI_FIX_SETTLE, true)) {
+                $active[$key] = (int) ($seen[$key] ?? $now);
+                if ($now - $active[$key] < $ai['suggest_after'] * 60) {
+                    continue;
+                }
+            }
             $pending[$a['id']] = ['key' => $key, 'alert' => $a];
+        }
+        if ($onlyId === null && $active != $seen) {
+            with_data_file('ai-fixes.php', ['entries' => []], function (array &$c) use ($active): void {
+                $c['seen'] = $active;
+            });
         }
         if ($onlyId !== null && !$pending) {
             return [404, 'That alert is no longer active'];
@@ -924,10 +1043,8 @@ function suggest_alert_fixes(array $serversStatus, array $alerts, ?string $onlyI
                     'context'  => $context,
                 ];
             }
-            $prompt = 'Suggest resolutions for these ' . count($items) . " Unraid dashboard alerts:\n" . json_encode($items, JSON_INVALID_UTF8_SUBSTITUTE);
-            $resp = $ai['provider'] === 'gemini'
-                ? ai_call_gemini($ai, ai_fix_prompt(), $prompt)
-                : ai_call_claude($ai, ai_fix_prompt(), $prompt);
+            $prompt = 'Suggest resolutions for these ' . count($items) . " Unraid dashboard alerts:\n" . ai_json($items);
+            $resp = ai_call($ai, ai_fix_prompt(), $prompt);
             $fixes = [];
             foreach ($resp['data']['items'] ?? [] as $item) {
                 if (is_array($item) && is_string($item['ref'] ?? null) && isset($chunk[$item['ref']])) {
@@ -945,7 +1062,7 @@ function suggest_alert_fixes(array $serversStatus, array $alerts, ?string $onlyI
             }
         }
         if ($pending) {
-            audit("action=ai_suggest provider={$ai['provider']} model={$ai['model']} alerts=" . count($pending) . " added=$added result=" . ($error ?? 'ok'));
+            audit("action=ai_suggest provider={$ai['provider']} model={$ai['model']} alerts=" . count($pending) . " added=$added result=" . ($error ?? 'ok') . ai_usage());
         }
         if ($error !== null) {
             return [502, $error];

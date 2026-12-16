@@ -86,7 +86,9 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
 - **Suggested fixes (optional, needs AI)**: each warning and critical alert gets a short cause,
   up to four steps and any risk, shown under the alert. They are generated on dashboard load and
   by `tools/poll.php`, cached for 7 days or until the alert changes, and skipped for snoozed
-  alerts and servers in maintenance (`suggest fix` asks anyway). The provider receives the alert,
+  alerts and servers in maintenance (`suggest fix` asks anyway). Alerts that often clear by
+  themselves (containers, CPU, memory, temperatures, offline) must last `ai.suggest_after`
+  minutes first (default 10). The provider receives the alert,
   the related container, disk or notification details and server names; no keys or serial
   numbers. Nothing is run automatically. Set `ai.auto_suggest` to `false` for on-request only.
 - **Logs with suggestions (off by default)**: `'include_logs' => true` in the `ai` block adds the
@@ -138,8 +140,8 @@ tests/       bash tests/run.sh   (API end-to-end) and node tests/ui.mjs (browser
   `'provider' => 'gemini'` or `'claude'`, `'api_key' => '...'`, and an optional `'model'`
   override (defaults: `gemini-2.5-flash` / `claude-sonnet-4-5`). Automatically triages new
   unread notifications in the background on dashboard load and during `tools/poll.php` runs
-  (set `'auto_triage' => false` for manual-only), caches results in `app/data/ai-triage.php`,
-  links each category straight to the matching notifications, and adds `Dismiss N AI-noise`.
+  (set `'auto_triage' => false` for manual-only), caches results by text in `app/data/ai-triage.php`
+  so repeated notices are only sent once, links each category straight to the matching notifications, and adds `Dismiss N AI-noise`.
 - **Cortex unacknowledged issues navigator (optional)**: Configure `cortex` in `app/config.php`
   with `'url'`, `'api_token'` (`CORTEX_API_TOKEN`), and optional `'admin_token'`
   (`CORTEX_API_ADMIN_TOKEN`, enables ack/unack). Adds a fleet summary tile, Home Assistant

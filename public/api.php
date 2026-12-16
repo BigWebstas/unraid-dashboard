@@ -320,6 +320,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $refreshSlow = ($_GET['refresh_slow'] ?? '') === '1';
     $ai = ai_config();
     $cortex = cortex_config();
+    $aiPaused = ai_paused() !== null;
     $snap = status_all_cached($servers, $cachedOnly, $force, $refreshSlow);
     $status = attach_glances_links(attach_cached_triage($snap['servers'], $ai), $servers);
     $cfg = alert_config();
@@ -339,8 +340,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         'maintenance' => $alertInfo['maintenance'],
         'ai'          => [
             'enabled'     => $ai['enabled'],
-            'auto_triage' => $ai['auto_triage'],
-            'auto_suggest' => $ai['auto_suggest'],
+            // Off while a provider error pauses scheduled calls, so open pages wait too.
+            'auto_triage' => $ai['auto_triage'] && !$aiPaused,
+            'auto_suggest' => $ai['auto_suggest'] && !$aiPaused,
             'provider'    => $ai['provider'],
             'model'       => $ai['model'],
         ],

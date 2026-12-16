@@ -66,7 +66,11 @@ if (!$metricsOnly) {
     $status = $snap['servers'];
     $ai = ai_config();
     $aiNote = '';
-    if ($ai['enabled'] && $ai['auto_triage']) {
+    // After a provider error the scheduled calls wait (see ai_call); buttons still try at once.
+    $paused = $ai['enabled'] ? ai_paused() : null;
+    if ($paused !== null) {
+        $aiNote = 'ai_paused_until=' . gmdate('H:i', (int) $paused['until']);
+    } elseif ($ai['enabled'] && $ai['auto_triage']) {
         [$st, $res] = triage_notifications($servers, null, false, $status);
         $aiNote = $st === 200
             ? 'ai_analyzed=' . ($res['analyzed'] ?? 0) . ' ai_cached=' . ($res['cached'] ?? 0)
@@ -78,7 +82,7 @@ if (!$metricsOnly) {
     $sent = dispatch_alert_webhooks($alerts, $cfg, $status);
     $summary[] = 'alerts=' . count($alerts) . ' webhooks_sent=' . $sent;
     // After the webhooks, so a slow AI never delays a notification.
-    if ($ai['auto_suggest']) {
+    if ($ai['auto_suggest'] && ai_paused() === null) {
         [$st, $res] = suggest_alert_fixes($status, attach_alert_state($alerts)['alerts']);
         $summary[] = $st === 200 ? 'ai_fixes=' . $res['added'] : 'ai_fix_error=' . (is_string($res) ? $res : $st);
     }

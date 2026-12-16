@@ -1,5 +1,21 @@
 <?php
 // Fake Unraid GraphQL API (plus webhook & AI provider mocks) for tests: php -S 127.0.0.1:8791 tests/mock_unraid.php
+/** The ref of the disk2 notification in a triage prompt; its details are logged for the tests. */
+function mock_triage_ref(string $body): string
+{
+    if ($log = getenv('MOCK_WEBHOOK_LOG')) {
+        file_put_contents("$log.triage", $body . "\n", FILE_APPEND | LOCK_EX);
+    }
+    $p = json_decode($body, true);
+    $text = $p['contents'][0]['parts'][0]['text'] ?? $p['messages'][0]['content'] ?? '';
+    foreach (json_decode(substr($text, strpos($text, "\n") + 1), true) ?? [] as $x) {
+        if (str_contains($x['subject'] ?? '', 'disk2')) {
+            return $x['ref'];
+        }
+    }
+    return '';
+}
+
 function mock_fixes(string $body, string $label): string
 {
     $req = json_decode($body, true);
@@ -48,7 +64,7 @@ if (str_starts_with($uri, '/gemini/')) {
         default => json_encode([
             'overview' => '1 storage fault needs investigation.',
             'items'    => [[
-                'ref'                => 'a|n:1',
+                'ref'                => mock_triage_ref($body),
                 'priority'           => 'critical',
                 'category'           => 'storage',
                 'recommended_action' => 'investigate',
@@ -57,7 +73,7 @@ if (str_starts_with($uri, '/gemini/')) {
             ]],
         ]),
     };
-    echo json_encode(['candidates' => [['content' => ['parts' => [['text' => $reply]]]]]]);
+    echo json_encode(['candidates' => [['content' => ['parts' => [['text' => $reply]]]]], 'usageMetadata' => ['promptTokenCount' => 120, 'candidatesTokenCount' => 30]]);
     return;
 }
 if (str_starts_with($uri, '/claude/v1/messages')) {
@@ -75,7 +91,7 @@ if (str_starts_with($uri, '/claude/v1/messages')) {
         default => json_encode([
             'overview' => 'Claude triaged 1 disk warning.',
             'items'    => [[
-                'ref'                => 'a|n:1',
+                'ref'                => mock_triage_ref($body),
                 'priority'           => 'action_needed',
                 'category'           => 'storage',
                 'recommended_action' => 'investigate',

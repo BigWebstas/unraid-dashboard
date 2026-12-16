@@ -25,7 +25,7 @@ writeFileSync(join(TMP, 'config.php'), `<?php return [
   'username'=>'admin', 'password_hash'=>'unused', 'totp_secret'=>'JBSWY3DPEHPK3PXP',
   'data_dir'=>'${TMP}/data', 'require_https'=>false,
   'alerts'=>['webhooks'=>[['type'=>'generic','url'=>'http://127.0.0.1:${MOCK}/webhook']]],
-  'ai'=>['provider'=>'gemini','api_key'=>'test-gemini-key','base_url'=>'http://127.0.0.1:${MOCK}/gemini'],
+  'ai'=>['provider'=>'gemini','api_key'=>'test-gemini-key','base_url'=>'http://127.0.0.1:${MOCK}/gemini','suggest_after'=>0],
   'embed'=>['token'=>'${TOKEN}','read_only'=>false,'frame_ancestors'=>[]],
   'cortex'=>['url'=>'http://127.0.0.1:${MOCK}','api_token'=>'test-cortex-api-token','admin_token'=>'test-cortex-admin-token','public_url'=>'https://cortex.example.test'],
   'servers'=>[

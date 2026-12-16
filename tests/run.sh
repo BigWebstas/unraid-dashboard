@@ -24,6 +24,7 @@ cat >"$T/config.php" <<EOF
         'api_key'=>'test-gemini-key',
         'model'=>'gemini-2.5-flash',
         'base_url'=>'http://127.0.0.1:8791/gemini',
+        'suggest_after'=>0,
     ],
     'embed'=>[
         'token'=>'0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
@@ -459,6 +460,31 @@ check "ai triage category" "$AI_G" '"category":"storage"'
 check "ai triage cache guarded" "$(head -1 "$T/data/ai-triage.php")" '<?php exit; ?>'
 S_AI=$(c "$U/api.php")
 check "ai triage cached on status" "$S_AI" '"summary":"disk2 read errors detected"'
+# Token use: short refs, one entry per distinct text, skipped items wait.
+TSENT=$(cat "$T/webhooks.log.triage")
+[[ "$TSENT" == *'\"ref\":\"1\"'* && "$TSENT" != *'n:1'* ]] && echo "ok   triage sends short refs, not ids" || { echo "FAIL triage refs"; fails=1; }
+BEFORE=$(wc -l <"$T/webhooks.log.triage")
+post "$TOKEN" '{"server":"a","action":"ai_triage"}' >/dev/null
+[[ $(wc -l <"$T/webhooks.log.triage") -eq $BEFORE ]] && echo "ok   skipped notification not sent again at once" || { echo "FAIL skipped notification resent"; fails=1; }
+cat >"$T/tokens.php" <<'PHP'
+<?php
+foreach (['lib', 'unraid', 'containers', 'alerts', 'ai'] as $f) require "app/$f.php";
+$ai = ai_config();
+$n = fn($id, $d, $imp = 'INFO') => ['id' => $id, 'title' => 'Backup', 'subject' => 'Appdata', 'description' => $d, 'importance' => $imp];
+$k = fn($x) => ai_cache_key('a', $x, $ai);
+echo $k($n('1', 'Backup done [3h, 47m]!')) === $k($n('2', 'Backup done [58m]!')) ? 'repeat-reused ' : '';
+echo $k($n('1', 'found 0 errors')) !== $k($n('2', 'found 5 errors')) ? 'counts-kept ' : '';
+echo $k($n('1', 'down 5m', 'WARNING')) !== $k($n('2', 'down 50m', 'WARNING')) ? 'warnings-exact ' : '';
+$srv = fn(...$l) => ['key' => 'a', 'sections' => ['notifications' => ['list' => $l]]];
+$w = fn($c) => ['id' => 'a:unraid_warning:', 'kind' => 'unraid_warning', 'severity' => 'warn', 'title' => "$c Unraid warnings"];
+$one = $srv($n('1', 'failed', 'WARNING'));
+$two = $srv($n('1', 'failed', 'WARNING'), $n('2', 'failed', 'WARNING'));
+echo ai_fix_key($w(1), $one, $ai) === ai_fix_key($w(2), $two, $ai) ? 'count-ignored ' : '';
+echo ai_fix_key($w(1), $one, $ai) !== ai_fix_key($w(1), $srv($n('3', 'disk full', 'WARNING')), $ai) ? 'new-text-asked ' : '';
+$disk = ['name' => 'disk2', 'id' => 'WDC_SERIAL123', 'temp' => 50];
+echo !str_contains(ai_json(ai_fix_context(['id' => 'a:disk_temp:disk2', 'kind' => 'disk_temp'], ['sections' => ['array' => ['disks' => [$disk]]]])), 'SERIAL123') ? "no-serial\n" : "\n";
+PHP
+check "token-saving cache keys" "$(UNRAID_DASH_CONFIG="$T/config.php" php "$T/tokens.php")" "repeat-reused counts-kept warnings-exact count-ignored new-text-asked no-serial"
 check "ai triage needs csrf" "$(post bad '{"server":"a","action":"ai_triage"}')" "Bad token"
 # Suggested fixes (the poll run above may already have cached some; start clean).
 rm -f "$T/data/ai-fixes.php" "$T/webhooks.log.fixes"
@@ -526,8 +552,24 @@ rm -f "$T/data/ai-fixes.php"
 sed -i "s|test-gemini-key|wrong-key|" "$T/config.php"; sleep 3
 check "ai suggest provider error" "$(post "$TOKEN" '{"action":"ai_suggest"}')" "Bad Gemini key"
 check "failed alerts wait before retry" "$(post "$TOKEN" '{"action":"ai_suggest"}')" "No new suggestions"
+check "provider error pauses scheduled AI" "$(UNRAID_DASH_CONFIG="$T/config.php" php tools/poll.php --alerts-only)" "ai_paused_until="
 [[ $(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/ai.php"; $f=ai_sanitize_fix(["summary"=>str_repeat("é",500),"steps"=>[1,"ok"]]); echo json_encode($f) !== false && count($f["steps"])===1 ? "good" : "bad";') == good ]] && echo "ok   long and odd AI text trimmed safely" || { echo "FAIL AI text trimming"; fails=1; }
 sed -i "s|wrong-key|test-gemini-key|" "$T/config.php"; sleep 3
+rm -f "$T/data/ai-fixes.php"
+check "manual AI call lifts the pause" "$(post "$TOKEN" '{"action":"ai_ask","question":"Which server has the most free space?"}')$(UNRAID_DASH_CONFIG="$T/config.php" php -r 'require "app/lib.php"; require "app/ai.php"; echo ai_paused() === null ? "unpaused" : "paused";')" "unpaused"
+check "ai token usage audited" "$(grep 'action=ai_ask' "$T/data/audit.log.php" | tail -1)" "tokens_in=120 tokens_out=30"
+check "gemini flash thinking off" "$(cat "$T/webhooks.log.fixes")" '"thinkingBudget":0'
+# A passing alert must last before AI is asked; a button press does not wait.
+sed -i "s|'suggest_after'=>0|'suggest_after'=>10|" "$T/config.php"; sleep 3
+post "$TOKEN" '{"action":"ai_suggest"}' >/dev/null
+SETTLE=$(c "$U/api.php")
+[[ "$SETTLE" == *'Gemini fix for Disk disk2 fault'* && "$SETTLE" != *'Gemini fix for Container plex'* ]] && echo "ok   new container alert waits to settle" || { echo "FAIL settle time"; fails=1; }
+check "suggest button does not wait" "$(post "$TOKEN" '{"action":"ai_suggest","id":"a:docker:plex"}')" "AI suggested fixes for 1 alert"
+rm -f "$T/data/ai-fixes.php"; post "$TOKEN" '{"action":"ai_suggest"}' >/dev/null
+php -r '$f=$argv[1]; $s=file_get_contents($f); $p=strpos($s,"\n")+1; $d=json_decode(substr($s,$p),true); foreach($d["seen"] as &$t) $t-=700; file_put_contents($f,substr($s,0,$p).json_encode($d));' "$T/data/ai-fixes.php"
+post "$TOKEN" '{"action":"ai_suggest"}' >/dev/null
+check "settled alert is asked about" "$(c "$U/api.php")" "Gemini fix for Container plex"
+sed -i "s|'suggest_after'=>10|'suggest_after'=>0|" "$T/config.php"; sleep 3
 rm -f "$T/data/ai-fixes.php"
 check "cli poll suggests fixes" "$(UNRAID_DASH_CONFIG="$T/config.php" php tools/poll.php --alerts-only)" "ai_fixes="
 
